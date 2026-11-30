@@ -115,7 +115,7 @@ try {
   // Advice: the unlabelled-part fix moved there, and the part labelled outside named with its bytes.
   const adviceAt = lines.indexOf("Advice — from this run's numbers");
   const advice = adviceAt === -1 ? [] : lines.slice(adviceAt + 1, lines.findIndex((l, i) => i > adviceAt && !l.startsWith("    ")));
-  check(advice.includes('    - 1 part not labelled (ghost): add source: "app", "user" or "outside" to each in run.prompt() — needs caliper-timings 0.6.0; see its README, "Choosing a source"'),
+  check(advice.includes('    - 1 part not labelled (ghost): add source: "app", "user" or "outside" to each in run.prompt() — needs caliper-timings 0.6.0; see https://caliper-audit.vercel.app/docs/timings/node#choosing-a-source'),
     `Advice has the unlabelled-part line (got: ${advice.join(" | ") || "no Advice section"})`);
   check(advice.some((l) => l.startsWith("    - marker (24 bytes) is outside text sent to the model — a prompt-injection risk.")), `Advice names the part labelled outside (got: ${advice.join(" | ") || "no Advice section"})`);
   check(!out.stdout.split("\n").slice(at, adviceAt === -1 ? undefined : adviceAt).some((l) => l.includes("not labelled (ghost)")), "the unlabelled-part line isn't in the prompt sizes any more");

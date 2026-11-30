@@ -534,7 +534,7 @@ const QUILL_LABELLED = [
 ];
 const labelled = (sys: unknown = LABELLED, user: unknown = QUILL_LABELLED) => ({ messages: [{ role: "system", bytes: 2499, parts: sys }, { role: "user", bytes: 3328, parts: user }] });
 const LEGEND = "    source = who wrote the text, as your app labelled it: app (your own text), user (the person using the feature), outside (anyone else), unknown (not labelled)";
-const FIX = (n: number, names: string) => `    ${n} part${n > 1 ? "s" : ""} not labelled (${names}): add source: "app", "user" or "outside" to each in run.prompt() — needs caliper-timings 0.6.0; see its README, "Choosing a source"`;
+const FIX = (n: number, names: string) => `    ${n} part${n > 1 ? "s" : ""} not labelled (${names}): add source: "app", "user" or "outside" to each in run.prompt() — needs caliper-timings 0.6.0; see https://caliper-audit.vercel.app/docs/timings/node#choosing-a-source`;
 
 test("source: each part says who wrote it, labelled by app; the rest of a message is unknown; a legend, and no fix line when all are labelled", () => {
   const all = lines(text(visits({ marks: QUILL_MARKS, prompt: labelled() }), 1));
@@ -670,7 +670,7 @@ test("HTML: by-source rows after the total, with the swatch and the word in the 
 // --- modelFirstChunk and the AI SDK UI message stream (caliper-test-3 #8) ---
 
 const UI_STREAM_LINE =
-  'model call → first bytes sent ? — the AI response is an AI SDK UI message stream (header x-vercel-ai-ui-message-stream), which writes {"type":"start"} before the model answers, so first bytes sent isn\'t the model\'s first chunk. To measure it, mark it from streamText: onChunk: () => run?.mark("modelFirstChunk") (caliper-timings README, "AI SDK").';
+  'model call → first bytes sent ? — the AI response is an AI SDK UI message stream (header x-vercel-ai-ui-message-stream), which writes {"type":"start"} before the model answers, so first bytes sent isn\'t the model\'s first chunk. To measure it, mark it from streamText: onChunk: () => run?.mark("modelFirstChunk") (https://caliper-audit.vercel.app/docs/timings/ai-sdk).';
 
 test("AI SDK UI message stream without modelFirstChunk: no model span, a ? line with the reason and the fix, never 2 ms", () => {
   const v = visits({ marks: { modelCallSent: 1, firstChunk: 3 } }).map((x) => ({ ...x, uiStream: true }));
