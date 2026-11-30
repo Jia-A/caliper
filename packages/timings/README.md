@@ -10,7 +10,8 @@
   <a href="https://www.npmjs.com/package/caliper-timings"><img alt="npm caliper-timings" src="https://img.shields.io/npm/v/caliper-timings?label=caliper-timings&color=4c7656"></a>
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-4c7656">
   <img alt="Node version" src="https://img.shields.io/node/v/caliper-timings?color=4c7656">
-  <img alt="Browser: Chromium only" src="https://img.shields.io/badge/browser-Chromium%20only-555">
+  <img alt="No runtime dependencies" src="https://img.shields.io/badge/runtime%20dependencies-0-555">
+  <img alt="Built with Claude Code" src="https://img.shields.io/badge/built%20with-Claude%20Code-D97757?logo=claude&logoColor=white">
 </p>
 
 <p align="center">
@@ -49,6 +50,6 @@ Put the same value in both places: the server's environment, as `CALIPER_TOKEN`,
 - [Cloudflare Workers](https://caliper-audit.vercel.app/docs/timings/cloudflare-workers)
 - [Privacy](https://caliper-audit.vercel.app/docs/timings/privacy)
 
-**Limits:** Chromium only · HTTP, not WebSockets · timings, not a diagnosis. [Known limits](https://caliper-audit.vercel.app/docs/timings/known-limits)
+**Limits:** see [Known limits](https://caliper-audit.vercel.app/docs/timings/known-limits).
 
 [How it was built](https://github.com/Jia-A/caliper#how-it-was-built) · MIT licensed.

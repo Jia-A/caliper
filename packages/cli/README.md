@@ -11,6 +11,7 @@
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-4c7656">
   <img alt="Node version" src="https://img.shields.io/node/v/caliper-ai?color=4c7656">
   <img alt="Browser: Chromium only" src="https://img.shields.io/badge/browser-Chromium%20only-555">
+  <img alt="Built with Claude Code" src="https://img.shields.io/badge/built%20with-Claude%20Code-D97757?logo=claude&logoColor=white">
 </p>
 
 <p align="center">
@@ -21,6 +22,10 @@
     </picture>
   </a>
 </p>
+
+## Your AI reply feels slow. Is it the model?
+
+Maybe. Caliper opens your AI feature in a real Chromium, clicks it like a user, and splits the wait from the click to the first word on screen into every step: in the browser, and, if you add its server half, inside your server. Each step is held against its own limit.
 
 ## Quick start
 
