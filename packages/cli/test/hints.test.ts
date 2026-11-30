@@ -626,7 +626,7 @@ test("advice, first run: the demo's 02:01 numbers, each segment over its limit w
 
 test("advice, unlabelled: the fix line moves here, word for word, and leaves the prompt sizes", () => {
   const messages = [{ role: "user", bytes: 200, parts: [{ name: "article", bytes: 60, found: true }, { name: "title", bytes: 20, found: true, source: "user" }] }];
-  const fix = '1 part not labelled (article): add source: "app", "user" or "outside" to each in run.prompt() — needs caliper-timings 0.6.0; see its README, "Choosing a source"';
+  const fix = '1 part not labelled (article): add source: "app", "user" or "outside" to each in run.prompt() — needs caliper-timings 0.6.0; see https://caliper-audit.vercel.app/docs/timings/node#choosing-a-source';
   assert.deepEqual(adviceItems({ streaming: null, firstWord: null, prompt: promptView(messages) }).map(pick), [{ text: fix, basis: null, link: null }]);
   const b = block({ marks: { modelCallSent: 0, firstChunk: 100 }, prompt: { messages } } as never);
   assert.ok(!formatServerBlock(b).includes("not labelled ("), formatServerBlock(b));

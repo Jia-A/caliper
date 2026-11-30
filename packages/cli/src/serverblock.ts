@@ -28,7 +28,7 @@ const MODEL_FIRST_SPAN = { label: "model call → model's first chunk", from: "m
 // the model answers, so firstChunk there is that envelope.
 export const UI_STREAM_HEADER = "x-vercel-ai-ui-message-stream";
 const uiStreamLine = (where: string) =>
-  `model call → first bytes sent ? — the AI response${where} is an AI SDK UI message stream (header ${UI_STREAM_HEADER}), which writes {"type":"start"} before the model answers, so first bytes sent isn't the model's first chunk. To measure it, mark it from streamText: onChunk: () => run?.mark("modelFirstChunk") (caliper-timings README, "AI SDK").`;
+  `model call → first bytes sent ? — the AI response${where} is an AI SDK UI message stream (header ${UI_STREAM_HEADER}), which writes {"type":"start"} before the model answers, so first bytes sent isn't the model's first chunk. To measure it, mark it from streamText: onChunk: () => run?.mark("modelFirstChunk") (https://caliper-audit.vercel.app/docs/timings/ai-sdk).`;
 const LABEL_WIDTH = 32; // fits "model call → first bytes sent"
 
 const WORKERS_NOTE = "Workers time waits only — a span with only computation inside (no I/O) can read 0 ms.";
@@ -453,7 +453,7 @@ function promptView({ compared, lines, none }: PromptBlock): PromptView {
   ];
   if (sources) rows.push(...bySource());
   const fix = unlabelled.length
-    ? `${unlabelled.length} part${unlabelled.length > 1 ? "s" : ""} not labelled (${unlabelled.join(", ")}): add source: "app", "user" or "outside" to each in run.prompt() — needs caliper-timings 0.6.0; see its README, "Choosing a source"`
+    ? `${unlabelled.length} part${unlabelled.length > 1 ? "s" : ""} not labelled (${unlabelled.join(", ")}): add source: "app", "user" or "outside" to each in run.prompt() — needs caliper-timings 0.6.0; see https://caliper-audit.vercel.app/docs/timings/node#choosing-a-source`
     : null;
   return { ...view, heading, visits: shown.map((c) => c.visit), rows, legend: sources ? LEGEND : null, unlabelled: fix };
 }
