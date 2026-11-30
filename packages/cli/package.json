@@ -1,6 +1,6 @@
 {
   "name": "caliper-ai",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "description": "Measure time from click to first painted output for AI features in a real browser, and break it down by network phase.",
   "keywords": [
     "playwright",
@@ -18,7 +18,7 @@
     "url": "git+https://github.com/Jia-A/caliper.git",
     "directory": "packages/cli"
   },
-  "homepage": "https://github.com/Jia-A/caliper#readme",
+  "homepage": "https://caliper-audit.vercel.app/docs",
   "bin": {
     "caliper": "dist/cli.js"
   },

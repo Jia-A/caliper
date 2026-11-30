@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.3 — unreleased
+
+### Changed
+
+- **Docs: README shortened; full docs moved to the website** (https://caliper-audit.vercel.app/docs). `homepage` now points there.
+- **Output links to the docs, not the README.** The unlabelled-part line in Advice now ends `see https://caliper-audit.vercel.app/docs/timings/node#choosing-a-source` (was `see its README, "Choosing a source"`), and the AI SDK `?` line in "Inside the server" ends `(https://caliper-audit.vercel.app/docs/timings/ai-sdk)` (was `(caliper-timings README, "AI SDK")`). No other output changed. Tested with `npm run test:serverblock`, `npm run test:hints` and `npm run test:prompt`.
+
 ## 0.6.2 — 2026-11-20
 
 ### Fixed

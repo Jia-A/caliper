@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.3 — unreleased
+
+No code changes.
+
+### Changed
+
+- **Docs: README shortened; full docs moved to the website** (https://caliper-audit.vercel.app/docs/timings). `homepage` now points there.
+
 ## 0.6.2 — 2026-11-20
 
 No code changes. Published so the npm page shows the current README.
