@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Fingerprint: how the answer arrives.** After the checks, a `fingerprint` block in the terminal and a "Fingerprint" section in the HTML report say whether the AI answer arrived as a **stream**, **all at once**, or **Inconclusive**, with its evidence: e.g. `stream (median 20 data events over 1.2 s, longest pause 62 ms, text/event-stream; 2 runs)`. Decided from the AI request's data events as Chrome saw them (CDP `Network.dataReceived`), in every measured run: a pause of `SHAPE_GAP_MS` (24 ms) or more between data events is a stream; one data event is all at once; many with no such pause is inconclusive ("a fast stream or a large reply on a slow link look the same here"); runs that disagree are inconclusive and listed. The content-type is always shown and never decides: an SSE reply sent in one write is `all at once (1 data event, though text/event-stream)`. A description, not a check: it isn't in the Checks list and has no pass or fail.
+  - **`SHAPE_GAP_MS` = 24 ms is provisional**, set from local fixtures only and to be recalibrated on real apps; the report's footnote says so. Measured before the rule (3 runs each): a 30 ms-per-token SSE or text stream gave 30 data events with pauses of 31–34 ms; a JSON reply or an SSE reply sent in one write, 1 data event; a 600 KB JSON reply sent in one write on a throttled 1.6 Mbps link, 400 data events over 3 s with pauses of at most 15 ms (so "several data events over time" alone wasn't used: it would call that a stream).
+  - **`--shape stream|all-at-once`** sets it instead: the line then says `— set by user` and still shows what was detected. Any other value is an error.
+  - Tested with `npm run test:shape`: the rule and its wording on measured timings (`test/shape.test.ts`), and the built CLI against local fixtures for stream, JSON, SSE sent in one write, `--shape`, and a bad `--shape` value (`test/shape.test.mjs`).
+- **Known limits:** not yet run on a real app. A burst with no pause gave 16–17 data events in a plain page but 1 through the CLI's page, and a 2 MB JSON reply sent in one write gave 1 to 6 data events within ~3 ms on this machine. So a large or very fast reply can be all at once or Inconclusive from one run to the next; the cause of the difference hasn't been measured. A stream with one long stall (a slow first token after an opening event) counts as a stream: the rule looks at pauses, not at how much arrived when. Nothing else uses the shape yet.
+
 ## 0.6.3 — unreleased
 
 ### Changed
