@@ -165,6 +165,7 @@ export interface StopNetwork {
   end: StopEnd;
   bytesAfterStop: number | null;
   bytesAfterAbort: number | null;
+  bytesTotal: number | null; // every body byte the browser got for the request
 }
 
 /** What the Stop check run saw. Times are ms. */

@@ -2,6 +2,7 @@
 
 import type { AdviceItem } from "./advice.js";
 import type { FingerprintReport } from "./shape.js";
+import type { GhostReport } from "./ghost.js";
 import type { Bar, BarPart, Hint, HintList } from "./hints.js";
 import type { PromptView, RowSource, ServerReport, ServerRow } from "./serverblock.js";
 import type {
@@ -51,6 +52,7 @@ export interface ReportInput {
   bars: { browser: Bar | null; server: Bar | null }; // null when there's nothing to draw
   advice: AdviceItem[]; // advice.ts adviceItems; none fired is an empty list
   fingerprint: FingerprintReport; // shape.ts: how the answer arrives, with its evidence
+  ghost: GhostReport | null; // null without --ghost-tokens
 }
 
 // The button by name (as the regex it's matched with), or the CSS selector.
@@ -76,7 +78,7 @@ const SEGMENTS: { key: SegmentKey; legend: string }[] = [
 
 // Top to bottom: the verdict; each side's bar and where to look (browser, then the server, never
 // merged); the checks; then everything else in a collapsed Details.
-export function renderReport({ url, measure, chat, output, steps, startedAt, summary, runs, failed, unidentified, requestFailed, stop, double, canary, csp, checks, server, hints, verdict, bars, advice, fingerprint }: ReportInput): string {
+export function renderReport({ url, measure, chat, output, steps, startedAt, summary, runs, failed, unidentified, requestFailed, stop, double, canary, csp, checks, server, hints, verdict, bars, advice, fingerprint, ghost }: ReportInput): string {
   const timeline: ChartRun[] = runs.map((run) => ({ ...run, bars: barSegments(run) }));
   const scale = Math.max(...runs.map((r) => r.total), 1);
   const ticks = niceTicks(scale);
@@ -134,6 +136,7 @@ export function renderReport({ url, measure, chat, output, steps, startedAt, sum
   ${double ? doubleSection(double) : ""}
   ${canary ? canarySection(canary) : ""}
   ${csp ? cspSection(csp) : ""}
+  ${ghost ? ghostSection(ghost) : ""}
 
   <details class="more">
     <summary>Details: every run, the data, request matching${server ? ", server marks" : ""}</summary>
@@ -487,6 +490,29 @@ function summaryBlock(entries: SummaryEntry[], advice: AdviceItem[]): string {
     <ul>
       ${entries.map(({ name, report, suffix }) => `<li class="${report.status}"><span class="smark">${STATUS_MARK[report.status]}</span><b>${esc(name)}</b> ${esc(report.verdict + (suffix ?? ""))}${see(name)}</li>`).join("")}
     </ul>
+  </section>`;
+}
+
+// Ghost Tokens: Measured → Things to check → Fix → Read more → the re-test command. Every number
+// carries its label (measured / calculated / estimate).
+function ghostSection(r: GhostReport): string {
+  const label = (l: { label: string | null }) => (l.label ? ` <span class="muted">(${esc(l.label)})</span>` : "");
+  const lines = (ls: { text: string; label: string | null }[]) => `<ul class="notes">${ls.map((l) => `<li>${esc(l.text)}${label(l)}</li>`).join("")}</ul>`;
+  const name = (kind: string) => (kind === "stop" ? "Stop" : "Left the page");
+  return `<section aria-labelledby="ghost-h">
+    <h2 id="ghost-h">Ghost tokens</h2>
+    <p class="verdict">${esc(r.verdict)} *</p>
+    <h3>Measured</h3>
+    ${r.parts.map((p) => `<h4>${esc(p.title)}: ${esc(p.score)} — ${esc(p.why)}</h4>${lines(p.lines)}`).join("")}
+    ${r.money.length ? lines(r.money) : ""}
+    ${r.whatIf ? `<table><caption>What-if per 1,000 answers (estimate)</caption><thead><tr><th scope="col">Abandoned</th>${r.parts.map((p) => `<th scope="col">${name(p.kind)}</th>`).join("")}</tr></thead><tbody>
+      ${r.whatIf.map((w) => `<tr><th scope="row">${Math.round(w.share * 100)}%</th>${w.texts.map((t) => `<td>${esc(t)}</td>`).join("")}</tr>`).join("")}
+    </tbody></table>` : ""}
+    ${r.thingsToCheck.length ? `<h3>Things to check</h3><ul>${r.thingsToCheck.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : ""}
+    ${r.fix ? `<p class="fix">${esc(r.fix)}</p>` : ""}
+    ${r.readMore.length ? `<h3>Read more</h3><ul>${r.readMore.map((u) => `<li><a href="${esc(u)}" rel="noopener noreferrer">${esc(u)}</a></li>`).join("")}</ul>` : ""}
+    <h3>Re-test</h3><pre><code>${esc(r.retest)}</code></pre>
+    <ul class="notes muted">${r.footnotes.map((f) => `<li>* ${esc(f)}</li>`).join("")}</ul>
   </section>`;
 }
 

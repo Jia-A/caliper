@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describeShape, shapeEvidence, type FingerprintReport, type ShapeOverride } from "./shape.js";
+import { describeGhost, GHOST_LEAVE_AFTER_MS, parseGhostRecord, type GhostExperiment, type GhostLine, type GhostReport, type GhostServer, type Prices } from "./ghost.js";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -94,6 +95,7 @@ export interface AuditOptions {
   chat: ChatOptions | undefined;
   serverTimings: ServerTimingsOptions | undefined; // --server-timings, with CALIPER_TOKEN
   shape?: ShapeOverride; // --shape: the user's answer shape, shown as set by user
+  ghost?: { prices: Prices; retest: string }; // --ghost-tokens, with --price-in / --price-out / --currency
 }
 
 /** --server-timings: the named origin, CALIPER_TOKEN, and --server-runs (1–10, cli.ts). */
@@ -152,7 +154,7 @@ function methodPath(method: string, path: string, via: RequestMatcher["via"]): R
 
 const requestName = (method: string, url: string) => `${method} ${new URL(url).pathname}`;
 
-export async function audit({ url, measure, output, steps, runs, headed, auth, timeout, settleMs, request, report, stop, double, canary, canaryInput, csp, chat, serverTimings, shape }: AuditOptions): Promise<void> {
+export async function audit({ url, measure, output, steps, runs, headed, auth, timeout, settleMs, request, report, stop, double, canary, canaryInput, csp, chat, serverTimings, shape, ghost }: AuditOptions): Promise<void> {
   // --auth is optional: without it there's no saved session, never an implicit ./auth.json.
   const authPath = auth === undefined ? undefined : resolve(auth);
   if (authPath && !existsSync(authPath)) {
@@ -271,19 +273,48 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
     const serverList: HintList | null = serverReport?.block ? serverHints(serverReport.block) : null;
     if (serverList) console.log(formatHints(serverList));
 
+    // --ghost-tokens: the Stop run (shared with the stop check) and a walk-away run are stamped
+    // like marked visits when --server-timings can, so the server's record says what the model call
+    // did after the client left. Otherwise why not, in words, for the report.
+    const ghostStamp: GhostStamp | string | null = ghost && serverTimings ? ghostStampFor(serverTimings, loaded, unidentified) : null;
+    const ghostRuns: GhostExperiment[] = [];
+
     let stopReport: StopReport | null = null;
     if (stopPattern) {
       // Its own fresh page, after the timed runs, so clicking Stop doesn't skew their numbers.
       const page = await context.newPage();
       page.setDefaultTimeout(timeout);
+      const stamp = ghostStamp && typeof ghostStamp !== "string" ? stampRequests(page, ghostStamp) : null;
+      let stopClickedAt: number | null = null;
       try {
-        stopReport = describeStop(
-          await stopOnce(page, { url, measure, output, steps, timeout, settleMs, request: locked }, stopPattern)
-        );
+        const result = await stopOnce(page, { url, measure, output, steps, timeout, settleMs, request: locked, ...(stamp && { beforeTrigger: stamp.beforeTrigger }) }, stopPattern, () => (stopClickedAt = Date.now()));
+        stopReport = describeStop(result);
         console.log(formatChecks("stop check", stopReport));
+        if (ghost) ghostRuns.push(await ghostStop(result, stopReport, ghostStamp, stamp, stopClickedAt, timeout));
       } finally {
+        await page.unrouteAll({ behavior: "ignoreErrors" });
         await page.close();
       }
+    } else if (ghost) {
+      ghostRuns.push({ kind: "stop", skipped: "needs --stop <button text>", server: null });
+    }
+    let ghostReport: GhostReport | null = null;
+    if (ghost) {
+      const page = await context.newPage();
+      page.setDefaultTimeout(timeout);
+      const stamp = ghostStamp && typeof ghostStamp !== "string" ? stampRequests(page, ghostStamp) : null;
+      try {
+        const left = await leaveOnce(page, { url, measure, output, steps, timeout, settleMs, request: locked, ...(stamp && { beforeTrigger: stamp.beforeTrigger }) });
+        ghostRuns.push(
+          !left.left ? { kind: "leave", skipped: left.why, server: null }
+          : { kind: "leave", browser: { kind: "leave" }, server: await ghostServer(ghostStamp, stamp, left.leftAt, timeout) }
+        );
+      } finally {
+        await page.unrouteAll({ behavior: "ignoreErrors" });
+        await page.close();
+      }
+      ghostReport = describeGhost(ghostRuns, ghost.prices, ghost.retest);
+      console.log(formatGhost(ghostReport));
     }
 
     let doubleReport: DoubleReport | null = null;
@@ -336,6 +367,7 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
           canaryReport.status === "warn" && cspResult?.headersRead && cspResult.enforced.length === 0 ? " (no CSP backup)" : undefined,
       }] : []),
       ...(cspReport ? [{ name: "csp", report: cspReport }] : []),
+      ...(ghostReport ? [{ name: "ghost tokens", report: { status: ghostReport.status, verdict: ghostReport.verdict, checks: [], notes: [] } }] : []),
     ];
     // Advice: only from numbers this run measured; the streaming span as the verdict above uses it.
     const settled = doneSummary.warm - doneSummary.unsettled;
@@ -396,6 +428,7 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
         },
         advice,
         fingerprint,
+        ghost: ghostReport,
       });
       const existed = existsSync(reportPath);
       writeFileSync(reportPath, html);
@@ -1345,7 +1378,7 @@ const STOP_PIXELS_MS = 1000;
 
 // One extra run: start an answer, click Stop mid-stream, and see what the browser did.
 // Every outcome is returned as a result, never thrown, except the setup errors any run has.
-async function stopOnce(page: Page, options: MeasureOptions, stopPattern: RegExp): Promise<StopResult> {
+async function stopOnce(page: Page, options: MeasureOptions, stopPattern: RegExp, onStop?: () => void): Promise<StopResult> {
   // The watcher stops tracking once the output settles, so it mustn't settle before Stop.
   let target: Locator;
   try {
@@ -1360,6 +1393,7 @@ async function stopOnce(page: Page, options: MeasureOptions, stopPattern: RegExp
 
   try {
     const network = startNetworkCapture(page);
+    await options.beforeTrigger?.(); // --ghost-tokens: the marked visit's stamping
     await target.click();
     let timing: PageTiming;
     try {
@@ -1399,6 +1433,7 @@ async function stopOnce(page: Page, options: MeasureOptions, stopPattern: RegExp
       );
     });
     await stop.click();
+    onStop?.();
     const stopAt = await page.evaluate(() => window.__caliperStopClickAt);
 
     // (1) Pixels: the watcher resolves once the output has been unchanged for settle-ms.
@@ -1426,6 +1461,7 @@ async function stopOnce(page: Page, options: MeasureOptions, stopPattern: RegExp
         end,
         bytesAfterStop: w ? bytesSince(w, stopAt) : null,
         bytesAfterAbort: w && w.failedAt !== null ? bytesSince(w, w.failedAt) : null,
+        bytesTotal: w ? w.chunks.reduce((sum, c) => sum + c.bytes, 0) : null,
       },
     };
   } finally {
@@ -1435,6 +1471,146 @@ async function stopOnce(page: Page, options: MeasureOptions, stopPattern: RegExp
 }
 
 // Still streaming? Wait for one more change in the output.
+// --ghost-tokens' walk-away run: GHOST_LEAVE_AFTER_MS after the first word, the tab goes to
+// about:blank. Chrome then reports nothing more for the AI request (checked: no loadingFailed, no
+// requestfailed), so the browser side isn't measured here; the server's record is.
+async function leaveOnce(page: Page, options: MeasureOptions): Promise<{ left: true; leftAt: number } | { left: false; why: string }> {
+  let target: Locator;
+  try {
+    target = await prepareRun(page, options);
+  } catch (err) {
+    return { left: false, why: `page failed to load: ${messageOf(err).split("\n")[0]!.trim()}` };
+  }
+  await options.beforeTrigger?.();
+  await target.click();
+  try {
+    await waitForFirstWord(page, options);
+  } catch (err) {
+    if (!(err instanceof CliError)) throw err;
+    return { left: false, why: messageOf(err).split("\n")[0]!.trim() };
+  }
+  await sleep(GHOST_LEAVE_AFTER_MS);
+  const leftAt = Date.now();
+  await page.goto("about:blank");
+  return { left: true, leftAt };
+}
+
+/** Where --ghost-tokens' stamped runs send the token: the marked visits' key and origin. */
+interface GhostStamp {
+  key: MatchKey;
+  origin: string;
+  token: string;
+}
+
+// The same key the marked visits use, or why there's none (then the record can't be read).
+function ghostStampFor({ origin, token }: ServerTimingsOptions, loaded: LoadedRun[], unidentified: number[]): GhostStamp | string {
+  if (unidentified.length) return "a run's AI request wasn't identified, so there's no match key";
+  if (!loaded.length) return "no run was measured, so there's no match key";
+  const key = buildKey(loaded.map(({ run, result }) => ({ run, method: result.pick.request.method, url: new URL(result.pick.request.url) })));
+  if (typeof key === "string") return key;
+  if (key.origin !== origin) return `AI request goes to ${key.origin}, not ${origin}; token not sent`;
+  return { key, origin, token };
+}
+
+// Stamps the first request matching the key after the click, like a marked visit.
+function stampRequests(page: Page, { key, token }: GhostStamp): { runId: string; matched: Request[]; beforeTrigger: () => Promise<void> } {
+  const runId = randomUUID();
+  const matched: Request[] = [];
+  return {
+    runId,
+    matched,
+    beforeTrigger: async () => {
+      await page.route("**/*", (route) => {
+        const r = route.request();
+        if (!matchesKey(key, r.method(), r.url())) return route.fallback();
+        matched.push(r);
+        if (matched.length > 1) return route.fallback();
+        return route.fallback({ headers: { ...r.headers(), "x-caliper-run": runId, "x-caliper-token": token } });
+      });
+    },
+  };
+}
+
+// Polls the run's record until its AI call has ended (end, cancel or error), or GHOST_WAIT_MS
+// after Stop / leaving; then waitedMs says how long it was still running when Caliper stopped.
+const GHOST_WAIT_MS = 8000;
+async function ghostServer(
+  stampFor: GhostStamp | string | null,
+  stamp: ReturnType<typeof stampRequests> | null,
+  since: number | null,
+  timeout: number
+): Promise<GhostServer | string | null> {
+  if (stampFor === null) return null;
+  if (typeof stampFor === "string") return stampFor;
+  if (!stamp || stamp.matched.length === 0) return `no request matched ${keyText(stampFor.key)}`;
+  if (stamp.matched.length > 1) return `${stamp.matched.length} requests matched ${keyText(stampFor.key)}`;
+  const start = since ?? Date.now();
+  let last: GhostServer | string = `no record for run ${stamp.runId}`;
+  for (;;) {
+    let res: globalThis.Response;
+    try {
+      res = await askWrapper(stampFor.origin, stampFor.token, stamp.runId, timeout);
+    } catch (err) {
+      return `fetching the record failed: ${fetchError(err)}`;
+    }
+    if (res.status === 200) {
+      let parsed: GhostServer | string;
+      try {
+        parsed = parseGhostRecord(await res.json());
+      } catch {
+        return "the record isn't JSON";
+      }
+      if (typeof parsed === "string") return parsed;
+      last = parsed;
+      const c = parsed.call;
+      if (!c || c.end !== undefined || c.cancelled !== undefined || c.error !== undefined) return parsed;
+    } else {
+      await res.body?.cancel();
+      if (res.status !== 404) return `HTTP ${res.status}`;
+    }
+    if (Date.now() - start >= GHOST_WAIT_MS) {
+      if (typeof last !== "string") last.waitedMs = Date.now() - start;
+      return last;
+    }
+    await sleep(500);
+  }
+}
+
+// The Stop run as a Ghost Tokens experiment: what the browser did, then the server's record.
+async function ghostStop(
+  result: StopResult,
+  report: StopReport,
+  stampFor: GhostStamp | string | null,
+  stamp: ReturnType<typeof stampRequests> | null,
+  stopClickedAt: number | null,
+  timeout: number
+): Promise<GhostExperiment> {
+  if (result.kind !== "clicked" || !result.network) return { kind: "stop", skipped: `the Stop run didn't stop a streaming answer (${report.verdict})`, server: null };
+  const { end, bytesAfterStop, bytesTotal } = result.network;
+  const cancelled = end.kind === "aborted" || end.kind === "failed";
+  return {
+    kind: "stop",
+    browser: { kind: "stop", cancelled, cancelledAfterMs: cancelled ? end.at : null, bytesAfterStop, bytesTotal },
+    server: await ghostServer(stampFor, stamp, stopClickedAt, timeout),
+  };
+}
+
+function formatGhost(r: GhostReport): string {
+  const tag = (l: GhostLine) => (l.label ? ` (${l.label})` : "");
+  return [
+    "ghost tokens check",
+    `    ${r.verdict}`,
+    ...r.parts.flatMap((p) => [`    ${p.title}: ${p.score} — ${p.why}`, ...p.lines.map((l) => `      · ${l.text}${tag(l)}`)]),
+    ...r.money.map((l) => `    ${l.text}`),
+    ...(r.whatIf ? ["    what-if, per 1,000 answers (estimate):", ...r.whatIf.map((w) => `      ${Math.round(w.share * 100)}% abandoned: ${w.texts.map((t, i) => `${r.parts[i]!.kind === "stop" ? "Stop" : "leaving"} ${t}`).join(" · ")}`)] : []),
+    ...(r.thingsToCheck.length ? ["    things to check:", ...r.thingsToCheck.map((t) => `      - ${t}`)] : []),
+    ...(r.fix ? [`    ${r.fix}`] : []),
+    ...(r.readMore.length ? [`    read more: ${r.readMore.join(" · ")}`] : []),
+    `    re-test: ${r.retest}`,
+    ...r.footnotes.map((f) => `    * ${f}`),
+  ].join("\n");
+}
+
 async function stillChanging(page: Page): Promise<boolean> {
   const mark = await page.evaluate(() => performance.now());
   return page
