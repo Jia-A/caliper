@@ -81,6 +81,44 @@ const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>
   });
 </script></body></html>`;
 
+// A chat-style page (?ui=chat): type into #msg and press Enter; your bubble and a "Thinking…"
+// placeholder appear at once, then the reply streams in; Stop aborts the fetch.
+const CHAT_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Ghost chat fixture</title></head><body>
+<div id="messages"></div><input id="msg" size="60" placeholder="Message"> <button id="stop">Stop</button>
+<script>
+  const mode = new URLSearchParams(location.search).get("mode");
+  const messages = document.getElementById("messages");
+  const input = document.getElementById("msg");
+  let controller = null;
+  const bubble = (who, text) => { const d = document.createElement("div"); d.className = who; d.textContent = text; messages.append(d); return d; };
+  document.getElementById("stop").addEventListener("click", () => controller?.abort());
+  input.addEventListener("keydown", async (event) => {
+    if (event.key !== "Enter" || !input.value.trim()) return;
+    bubble("user", input.value);
+    input.value = "";
+    const reply = bubble("assistant", "Thinking…");
+    controller = new AbortController();
+    try {
+      const res = await fetch("/ghost/reply?mode=" + mode, { method: "POST", body: "{}", signal: controller.signal });
+      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buffer = "", text = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += value;
+        const events = buffer.split("\\n\\n");
+        buffer = events.pop();
+        for (const e of events) {
+          const data = e.replace(/^data: /, "");
+          if (data === "[DONE]") continue;
+          const delta = JSON.parse(data).choices[0]?.delta?.content;
+          if (delta) { text += delta; reply.textContent = text; }
+        }
+      }
+    } catch {}
+  });
+</script></body></html>`;
+
 // The app, with the real caliper-timings node adapter.
 const store = new MemoryStore();
 const timings = createTimings({ token: TOKEN, store, autoMarks: true, aiHosts: ["127.0.0.1"] });
@@ -88,7 +126,7 @@ const records = [];
 const app = createServer(async (req, res) => {
   if (await timings.handle(req, res)) return;
   const url = new URL(req.url, "http://x");
-  if (url.pathname === "/ghost") return res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }).end(PAGE);
+  if (url.pathname === "/ghost") return res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }).end(url.searchParams.get("ui") === "chat" ? CHAT_PAGE : PAGE);
   if (url.pathname !== "/ghost/reply") return res.writeHead(204).end();
   for await (const _ of req);
   const mode = url.searchParams.get("mode");
@@ -118,9 +156,10 @@ await new Promise((r) => app.listen(0, "127.0.0.1", r));
 const origin = `http://127.0.0.1:${app.address().port}`;
 const dir = mkdtempSync(join(tmpdir(), "caliper-ghost-"));
 
-async function audit(mode, extra) {
+async function audit(mode, extra, { chat = false } = {}) {
   const report = join(dir, `report-${outputs.length + 1}.html`);
-  const args = [cli, "audit", `${origin}/ghost?mode=${mode}`, "--measure", "Generate", "--stop", "Stop", "--output", "#out", "--request", "POST /ghost/reply",
+  const trigger = chat ? ["--prompt", "Tell me a story", "--input", "#msg", "--output", "#messages"] : ["--measure", "Generate", "--output", "#out"];
+  const args = [cli, "audit", `${origin}/ghost?mode=${mode}${chat ? "&ui=chat" : ""}`, ...trigger, "--stop", "Stop", "--request", "POST /ghost/reply",
     "--runs", "1", "--auth", auth, "--settle-ms", "500", "--timeout", "15000", "--report", report, "--ghost-tokens", ...extra];
   let stdout = "";
   let stderr = "";
@@ -193,6 +232,18 @@ try {
     check(block.includes("browser: not visible — Chrome reports nothing for a request once the page is left"), "no timings: leaving says the browser can't see it");
     check(/^\s+\? ghost tokens\s+N\/A/m.test(stdout) && !/✓ ghost tokens/.test(stdout), "no timings: never a pass");
   }
+  {
+    // Chat-style runs (--prompt/--input): the Stop check and both Ghost Tokens runs work there too.
+    const { verdict, block, stdout, tokens } = await audit("ignore", withServer(), { chat: true });
+    check(/^\s+✓ stop\s/m.test(stdout), `chat: the stop check ran and passed (got: ${stdout.match(/^\s+\S stop\s.*$/m)?.[0]?.trim() ?? "no stop line"})`);
+    check(verdict.startsWith("poor — "), `chat: ghost tokens scored poor (got: ${verdict})`);
+    check(tokens("Stop") > 0 && tokens("Left") > 0, `chat: ghost tokens after Stop and after leaving are > 0 (got ${tokens("Stop")}, ${tokens("Left")})`);
+    check(!block.includes("skipped"), "chat: neither Ghost Tokens run was skipped");
+  }
+  {
+    const { verdict } = await audit("forward", withServer(), { chat: true });
+    check(verdict.startsWith("good — "), `chat, forwarded abort: ghost tokens scored good (got: ${verdict})`);
+  }
   for (const [args, message] of [
     [["--price-out", "10"], "audit: --price-out needs --ghost-tokens."],
     [["--ghost-tokens", "--price-in", "2"], "audit: --price-in needs --price-out (ghost tokens are output tokens)."],
@@ -209,7 +260,7 @@ try {
   }
   {
     const stored = JSON.stringify(await Promise.all(records.map((id) => store.get(id))));
-    check(records.length >= 8 && !/word\d/.test(stored), `no stored record holds the answer's text (${records.length} records)`);
+    check(records.length >= 14 && !/word\d/.test(stored), `no stored record holds the answer's text (${records.length} records)`);
   }
 } finally {
   app.closeAllConnections();
