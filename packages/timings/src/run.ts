@@ -1,4 +1,5 @@
-import { isValidMarkName, isValidRole, isValidSource, type PromptMessageSize, type PromptPartSize, type TimingRecord, type TimingStore } from "./protocol.ts";
+import { installAutoMarks, type AsyncLocalStorageClass, type AsyncLocalStorageLike, type BodyHandling, type CallHandle, type CallInfo, type CallSink } from "./autoMarks.ts";
+import { isValidMarkName, isValidRole, isValidSource, type CallRecord, type PromptMessageSize, type PromptPartSize, type TimingRecord, type TimingStore } from "./protocol.ts";
 
 // Cloudflare documents navigator.userAgent === "Cloudflare-Workers" as the way
 // to tell code is running on Workers (global_navigator flag, on by default
@@ -18,9 +19,15 @@ export type RunOptions = {
   start?: number;
   // Keeps a save alive after the response is sent (Workers: ctx.waitUntil). The save runs either way.
   defer?: (p: Promise<void>) => void;
+  // Time every outgoing fetch() made inside run.track() (SPEC.md, "Calls"). asyncLocalStorage: the
+  // AsyncLocalStorage class (null when the runtime has none: nothing is then recorded, and the
+  // record says why). aiHosts: more hosts to label "likely AI provider".
+  autoMarks?: { asyncLocalStorage: AsyncLocalStorageClass | null; aiHosts?: readonly string[] };
 };
 
 const MAX_PROBLEMS = 20;
+const MAX_CALLS = 100;
+const RESAVE_MS = 250; // autoMarks: a record already saved is saved again at most this often
 const PART_TYPE = /^[a-z][a-z_-]{0,31}$/; // image, file, tool-call, tool_result, …
 const MAX_PROMPT_MESSAGES = 1000;
 const MAX_PARTS_PER_MESSAGE = 50;
@@ -50,12 +57,144 @@ export class CaliperRun {
   #watchingStream = false;
   #saves = 0; // saves started; modelFirstChunk after one saves again
   #lastSave: Promise<void> = Promise.resolve(); // saves run one after another, so the newest lands last
+  #lastSaveAt = 0;
+  #resavePending = false;
+  #calls: CallRecord[] | null = null; // null: autoMarks off
+  #autoNames = new Set<string>(); // marks autoMarks set
+  #als: AsyncLocalStorageLike | null = null;
+  #sink: CallSink | null = null;
 
-  constructor(id: string, store: TimingStore, { start = Date.now(), defer = () => {} }: RunOptions = {}) {
+  constructor(id: string, store: TimingStore, { start = Date.now(), defer = () => {}, autoMarks }: RunOptions = {}) {
     this.id = id;
     this.#store = store;
     this.#start = start;
     this.#defer = defer;
+    if (autoMarks) this.#startAutoMarks(autoMarks);
+  }
+
+  // Patches fetch (once per process) now that a request has passed the token check. Never throws:
+  // when it can't, the record says so and no call is recorded.
+  #startAutoMarks({ asyncLocalStorage, aiHosts = [] }: NonNullable<RunOptions["autoMarks"]>) {
+    try {
+      if (!asyncLocalStorage) {
+        this.#problem("autoMarks off: AsyncLocalStorage isn't available here (pass asyncLocalStorage, or on Workers enable nodejs_als)");
+        return;
+      }
+      const als = installAutoMarks(asyncLocalStorage);
+      if (!als) {
+        this.#problem("autoMarks off: there's no global fetch to time");
+        return;
+      }
+      this.#als = als;
+      this.#calls = [];
+      this.#sink = { aiHosts, begin: (info) => this.#beginCall(info), problem: (text) => this.#problem(text) };
+    } catch {
+      this.#problem("autoMarks off: fetch couldn't be patched on this runtime");
+    }
+  }
+
+  // Runs fn so that every fetch() it starts (and anything it schedules) is recorded for this run.
+  // Returns what fn returns, and throws what fn throws. Without autoMarks it just calls fn.
+  track<T>(fn: () => T): T {
+    const als = this.#als;
+    const sink = this.#sink;
+    if (!als || !sink) return fn();
+    let called = false;
+    try {
+      return als.run(sink, () => {
+        called = true;
+        return fn();
+      });
+    } catch (err) {
+      if (called) throw err;
+      return fn(); // the context couldn't be entered: fn runs untracked
+    }
+  }
+
+  // Marks callNStart now; the handle fills in the rest. callN is sent → headers received;
+  // callNBody (AI calls whose body is tracked) is headers → body finished or cancelled.
+  #beginCall({ method, host, path, ai }: CallInfo): CallHandle | null {
+    const calls = this.#calls;
+    if (!calls) return null;
+    if (calls.length >= MAX_CALLS) {
+      this.#problem(`autoMarks: calls after the first ${MAX_CALLS} not recorded`);
+      return null;
+    }
+    const n = calls.length + 1;
+    const at = () => Date.now() - this.#start;
+    const call: CallRecord = { n, method, host, path, ai, start: at(), bodyTracked: false };
+    calls.push(call);
+    this.#autoMark(`call${n}Start`, call.start);
+    const bodyDone = (t: number) => {
+      this.#autoMark(`call${n}BodyEnd`, t);
+      this.#callChanged();
+    };
+    return {
+      headers: (status: number, body: BodyHandling) => {
+        call.headers = at();
+        call.status = status;
+        this.#autoMark(`call${n}End`, call.headers);
+        if (body === "tracked" || body === "empty") {
+          call.bodyTracked = true;
+          call.bytes = 0;
+          this.#autoMark(`call${n}BodyStart`, call.headers);
+          if (body === "empty") {
+            call.end = call.headers;
+            this.#autoMark(`call${n}BodyEnd`, call.end);
+          }
+        } else if (ai) {
+          this.#problem(`call ${n}: body not tracked (the response couldn't be wrapped)`);
+        }
+        this.#callChanged();
+      },
+      bytes: (count: number) => {
+        call.bytes = (call.bytes ?? 0) + count;
+      },
+      end: () => {
+        call.end = at();
+        bodyDone(call.end);
+      },
+      cancelled: () => {
+        call.cancelled = at();
+        bodyDone(call.cancelled);
+      },
+      failed: (stage: "request" | "body") => {
+        call.error = stage === "request" ? "request failed" : "body failed";
+        call.errorAt = at();
+        this.#callChanged();
+      },
+    };
+  }
+
+  // A mark the app already set keeps the app's value.
+  #autoMark(name: string, ms: number) {
+    if (name in this.#marks && !this.#autoNames.has(name)) {
+      this.#problem(`autoMarks: the app already marked ${name}; that call's time is only in calls`);
+      return;
+    }
+    this.#autoNames.add(name);
+    this.#marks[name] = ms;
+  }
+
+  // A record already saved is saved again, at most every RESAVE_MS.
+  #callChanged() {
+    if (this.#saves === 0 || this.#resavePending) return;
+    this.#resavePending = true;
+    const wait = Math.max(0, this.#lastSaveAt + RESAVE_MS - Date.now());
+    const later = new Promise<void>((resolve) => setTimeout(resolve, wait)).then(() => {
+      this.#resavePending = false;
+      return this.save();
+    });
+    try {
+      this.#defer(later);
+    } catch (err) {
+      logFailure(err);
+    }
+  }
+
+  // autoMarks is on and recording: the adapters save once more when the response ends.
+  get tracksCalls() {
+    return this.#calls !== null;
   }
 
   // A name SPEC.md doesn't allow is skipped and reported in the record's problems, never thrown.
@@ -234,7 +373,8 @@ export class CaliperRun {
           controller.enqueue(chunk);
         },
         flush: () => {
-          if (!seen) void this.save();
+          // autoMarks: one final save, with the calls that finished while the reply streamed.
+          if (!seen || this.tracksCalls) void this.save();
         },
       })
     );
@@ -251,9 +391,11 @@ export class CaliperRun {
         status: this.status,
         marks: { ...this.#marks },
         ...(this.#problems.length && { problems: [...this.#problems] }),
+        ...(this.#calls?.length && { calls: this.#calls.map((c) => ({ ...c })) }),
         ...(this.#prompt && { prompt: { messages: this.#prompt.map((m) => ({ ...m, ...(m.parts && { parts: m.parts.map((p) => ({ ...p })) }) })) } }),
       };
       this.#saves++;
+      this.#lastSaveAt = Date.now();
       saved = this.#lastSave.then(() => this.#store.put(this.id, record)).catch(logFailure);
       this.#lastSave = saved;
     } catch (err) {

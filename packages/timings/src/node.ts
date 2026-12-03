@@ -1,5 +1,6 @@
 // node:http adapter. The app calls handle() first for every request (it answers only the
 // timings endpoint), and start() first thing in the route it wants timed.
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { answerTimings, logFailure } from "./endpoint.ts";
 import { isValidRunId, RUN_HEADER, TOKEN_HEADER, type TimingStore } from "./protocol.ts";
@@ -12,6 +13,10 @@ export type TimingsOptions = {
   // The CALIPER_TOKEN secret. Unset or empty: nothing is recorded and handle() answers nothing.
   token: string | undefined;
   store: TimingStore;
+  // Time every outgoing fetch() the route makes inside run.track() (SPEC.md, "Calls"). Off by default.
+  autoMarks?: boolean;
+  // More hosts to label "likely AI provider" (besides the built-in list). A label, not proof.
+  aiHosts?: readonly string[];
 };
 
 export type Timings = {
@@ -30,7 +35,7 @@ function sendJson(res: ServerResponse, status: number, body: unknown) {
   return true;
 }
 
-export function createTimings({ token, store }: TimingsOptions): Timings {
+export function createTimings({ token, store, autoMarks = false, aiHosts }: TimingsOptions): Timings {
   const secret = token || undefined;
 
   return {
@@ -56,7 +61,10 @@ export function createTimings({ token, store }: TimingsOptions): Timings {
         if (given === undefined || !isValidRunId(id)) return null;
         if (!(await tokenMatches(given, secret))) return null;
 
-        const run = new CaliperRun(id, store, { start: arrived });
+        const run = new CaliperRun(id, store, {
+          start: arrived,
+          ...(autoMarks && { autoMarks: { asyncLocalStorage: AsyncLocalStorage, ...(aiHosts && { aiHosts }) } }),
+        });
         watchResponse(run, res);
         return run;
       } catch (err) {
@@ -93,7 +101,11 @@ function watchResponse(run: CaliperRun, res: ServerResponse) {
 
   res.once("close", () => {
     try {
-      if (saved) return;
+      // autoMarks: one final save, with the calls that finished after the first one.
+      if (saved) {
+        if (run.tracksCalls) void run.save();
+        return;
+      }
       saved = true;
       run.status = res.headersSent ? res.statusCode : null;
       void run.save();

@@ -1,6 +1,7 @@
 // Upstash Redis over its REST API (plain fetch, no dependency), for serverless hosts where each
 // instance has its own memory (Vercel, Netlify, …). Each record is one key, caliper:timings:<id>,
 // set with an expiry of RECORD_TTL_MS. Re-exports caliper-timings/fetch.
+import { rawFetch } from "./autoMarks.ts";
 import { RECORD_TTL_MS, type TimingRecord, type TimingStore } from "./protocol.ts";
 
 export * from "./fetch.ts";
@@ -63,7 +64,8 @@ export class UpstashStore implements TimingStore {
     const failed = (why: string) => new Error(`Upstash ${command} failed: ${why}`);
     let res: Response;
     try {
-      res = await fetch(this.#url, {
+      // rawFetch: never through autoMarks, so the store's own calls aren't recorded or looped.
+      res = await rawFetch()(this.#url, {
         method: "POST",
         headers: { authorization: `Bearer ${this.#token}`, "content-type": "application/json" },
         body: JSON.stringify([command, ...args]),

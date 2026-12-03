@@ -17,6 +17,35 @@ export type TimingRecord = {
   // Sizes of the messages the app passed to run.prompt(), in order; absent when it wasn't called.
   // Never the text.
   prompt?: { messages: PromptMessageSize[] };
+  // Every outgoing fetch() the request made inside run.track(), in call order, with autoMarks on;
+  // absent when there were none. Never headers, bodies, cookies or query strings.
+  calls?: CallRecord[];
+};
+
+// One outgoing fetch() call (autoMarks). Times are ms since the request reached the route, like
+// marks; a time is absent when the call never got that far, or when it wasn't observed.
+// n: call order, from 1. method: GET, POST, … ("?" when it isn't a plain word). host: name and
+// port. path: no query string or fragment; secret-looking segments are ":redacted". ai: the host is
+// on the built-in list or in aiHosts — a label, not proof. headers: response headers received.
+// status: the response status. bodyTracked: whether the body was observed (AI calls only); when
+// false, end, bytes and cancelled are never known. bytes: what the app has read so far, after
+// decompression. end: the body finished. cancelled: the app cancelled the body before it finished.
+// error / errorAt: the request (before headers) or the body failed, and when.
+export type CallRecord = {
+  n: number;
+  method: string;
+  host: string;
+  path: string;
+  ai: boolean;
+  start: number;
+  headers?: number;
+  status?: number;
+  bodyTracked: boolean;
+  bytes?: number;
+  end?: number;
+  cancelled?: number;
+  error?: "request failed" | "body failed";
+  errorAt?: number;
 };
 
 // role: a lowercase name, or "?" when the app's wasn't one. bytes: the content's UTF-8 length,
