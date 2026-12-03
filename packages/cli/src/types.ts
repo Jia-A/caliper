@@ -1,3 +1,4 @@
+import type { ShapeEvidence } from "./shape.js";
 import type { Request, Response } from "playwright";
 
 // All times are page-clock ms (performance.now() in the audited page) unless noted.
@@ -98,6 +99,7 @@ export interface RunResult {
   pick: ScoredRequest; // a run whose AI request isn't identified has no result (UnidentifiedRequestError)
   reply: ReplyTiming;
   chat: boolean; // an --input run: sent by click or Enter
+  shape: ShapeEvidence | null; // the AI request's data events (shape.ts); null when it wasn't seen on the wire
 }
 
 export type SegmentKey =

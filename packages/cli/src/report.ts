@@ -1,6 +1,7 @@
 // Self-contained HTML timeline for an audit: inline CSS/JS, no external requests.
 
 import type { AdviceItem } from "./advice.js";
+import type { FingerprintReport } from "./shape.js";
 import type { Bar, BarPart, Hint, HintList } from "./hints.js";
 import type { PromptView, RowSource, ServerReport, ServerRow } from "./serverblock.js";
 import type {
@@ -49,6 +50,7 @@ export interface ReportInput {
   verdict: string[]; // the median wait, then one line per side (hints.ts verdictLines)
   bars: { browser: Bar | null; server: Bar | null }; // null when there's nothing to draw
   advice: AdviceItem[]; // advice.ts adviceItems; none fired is an empty list
+  fingerprint: FingerprintReport; // shape.ts: how the answer arrives, with its evidence
 }
 
 // The button by name (as the regex it's matched with), or the CSS selector.
@@ -74,7 +76,7 @@ const SEGMENTS: { key: SegmentKey; legend: string }[] = [
 
 // Top to bottom: the verdict; each side's bar and where to look (browser, then the server, never
 // merged); the checks; then everything else in a collapsed Details.
-export function renderReport({ url, measure, chat, output, steps, startedAt, summary, runs, failed, unidentified, requestFailed, stop, double, canary, csp, checks, server, hints, verdict, bars, advice }: ReportInput): string {
+export function renderReport({ url, measure, chat, output, steps, startedAt, summary, runs, failed, unidentified, requestFailed, stop, double, canary, csp, checks, server, hints, verdict, bars, advice, fingerprint }: ReportInput): string {
   const timeline: ChartRun[] = runs.map((run) => ({ ...run, bars: barSegments(run) }));
   const scale = Math.max(...runs.map((r) => r.total), 1);
   const ticks = niceTicks(scale);
@@ -127,6 +129,7 @@ export function renderReport({ url, measure, chat, output, steps, startedAt, sum
   ${server ? serverTop(server, hints.server, bars.server) : ""}
 
   ${summaryBlock(checks, advice)}
+  ${fingerprintSection(fingerprint)}
   ${stop ? stopSection(stop) : ""}
   ${double ? doubleSection(double) : ""}
   ${canary ? canarySection(canary) : ""}
@@ -484,6 +487,15 @@ function summaryBlock(entries: SummaryEntry[], advice: AdviceItem[]): string {
     <ul>
       ${entries.map(({ name, report, suffix }) => `<li class="${report.status}"><span class="smark">${STATUS_MARK[report.status]}</span><b>${esc(name)}</b> ${esc(report.verdict + (suffix ?? ""))}${see(name)}</li>`).join("")}
     </ul>
+  </section>`;
+}
+
+// A description of the AI feature, not a check: no pass or fail mark.
+function fingerprintSection({ arrives, footnote }: FingerprintReport): string {
+  return `<section aria-labelledby="fingerprint-h" class="fingerprint">
+    <h2 id="fingerprint-h">Fingerprint</h2>
+    <dl class="meta"><dt>Answer arrives</dt><dd>${esc(arrives)} *</dd></dl>
+    <p class="muted">* ${esc(footnote)}</p>
   </section>`;
 }
 

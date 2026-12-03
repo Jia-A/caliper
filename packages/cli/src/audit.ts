@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { describeShape, shapeEvidence, type FingerprintReport, type ShapeOverride } from "./shape.js";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -92,6 +93,7 @@ export interface AuditOptions {
   csp: boolean;
   chat: ChatOptions | undefined;
   serverTimings: ServerTimingsOptions | undefined; // --server-timings, with CALIPER_TOKEN
+  shape?: ShapeOverride; // --shape: the user's answer shape, shown as set by user
 }
 
 /** --server-timings: the named origin, CALIPER_TOKEN, and --server-runs (1–10, cli.ts). */
@@ -150,7 +152,7 @@ function methodPath(method: string, path: string, via: RequestMatcher["via"]): R
 
 const requestName = (method: string, url: string) => `${method} ${new URL(url).pathname}`;
 
-export async function audit({ url, measure, output, steps, runs, headed, auth, timeout, settleMs, request, report, stop, double, canary, canaryInput, csp, chat, serverTimings }: AuditOptions): Promise<void> {
+export async function audit({ url, measure, output, steps, runs, headed, auth, timeout, settleMs, request, report, stop, double, canary, canaryInput, csp, chat, serverTimings, shape }: AuditOptions): Promise<void> {
   // --auth is optional: without it there's no saved session, never an implicit ./auth.json.
   const authPath = auth === undefined ? undefined : resolve(auth);
   if (authPath && !existsSync(authPath)) {
@@ -350,6 +352,9 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
       })(),
     });
     console.log(formatSummaryBlock(entries));
+    // A description, not a check: after the checks, before the verdict.
+    const fingerprint = describeShape(loaded.map(({ run, result }) => ({ run, evidence: result.shape })), shape);
+    console.log(formatFingerprint(fingerprint));
     // The verdict, under the summary: the same lines as the report's top.
     const verdict = verdictLines({
       median: summary?.median ?? null,
@@ -390,6 +395,7 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
           server: serverReport?.block ? serverBar(serverReport.block) : null,
         },
         advice,
+        fingerprint,
       });
       const existed = existsSync(reportPath);
       writeFileSync(reportPath, html);
@@ -648,6 +654,7 @@ async function pickAndTime(
     // The output going empty (e.g. cleared at the click) isn't a placeholder; it's left out.
     reply: { firstByteAt, preReply: changes.filter((c) => c.at < firstWord.at && c.text !== ""), firstWord: firstWord.text },
     chat,
+    shape: w ? shapeEvidence(w.chunks, w.mimeType ?? r.contentType ?? null) : null,
   };
 }
 
@@ -2794,6 +2801,10 @@ function formatChecks(title: string, { verdict, fix, checks, notes }: CheckRepor
 const STATUS_MARK: Record<CheckStatus, string> = { pass: "✓", warn: "⚠", fail: "✗", unknown: "?" };
 
 // One line per check that ran: mark and verdict. Same lines as the report's summary block.
+function formatFingerprint({ arrives, footnote }: FingerprintReport): string {
+  return ["fingerprint", `    answer arrives  ${arrives}`, `    note: ${footnote}`].join("\n");
+}
+
 function formatSummaryBlock(entries: SummaryEntry[]): string {
   return [
     "summary",

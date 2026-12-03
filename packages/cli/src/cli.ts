@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs, type ParseArgsConfig } from "node:util";
+import { SHAPE_VALUES, type ShapeOverride } from "./shape.js";
 import { CliError, messageOf } from "./errors.js";
 import type { Measure } from "./types.js";
 
@@ -15,6 +16,7 @@ const USAGE = `Usage:
       [--step <text> | --step-selector <css>]... [--runs 3] [--headed] [--auth <path>] [--timeout 60000]
       [--request <"METHOD /path" | regex>] [--report <path> | --no-report] [--settle-ms 2000] [--stop <text>] [--double]
       [--canary] [--canary-input <selector>] [--csp] [--server-timings <origin> [--server-runs 3]]
+      [--shape stream|all-at-once]
       Measure time from clicking the --measure button to first painted output,
       and break it down using the AI request (auto-detected, or --request: "POST
       /generate" for that method and exact path, or a regex on the URL; a run where
@@ -61,6 +63,13 @@ const USAGE = `Usage:
       printed with min · median · max across the visits that succeeded, apart
       from the user timings; --report adds the same lines and numbers in their
       own section. The token is never printed.
+      After the checks, "fingerprint" says how the answer arrives, from the AI
+      request's data events in the runs: "stream" (a pause of 24 ms or more
+      between them: provisional, set from local fixtures only), "all at once" (one
+      data event), or "Inconclusive" (many with no such pause: a fast stream and a
+      large reply on a slow link look the same; or the runs disagree), with the
+      evidence and the content-type. --shape stream|all-at-once sets it instead; it
+      then says "set by user" and still shows what was detected.
       After the timings, "Where to look" lists every segment whose median is over
       its layer's limit: the browser (warm runs) and the server (marked visits)
       as separate lists, with things to check for the biggest one.
@@ -134,6 +143,7 @@ const COMMANDS = {
       prompt: { type: "string" },
       "server-timings": { type: "string" },
       "server-runs": { type: "string" },
+      shape: { type: "string" },
     },
     optionalValues: { report: DEFAULT_REPORT },
     async run({ url, values, order }) {
@@ -153,6 +163,11 @@ const COMMANDS = {
         if (chatRun) {
           const clash = (["stop", "double", "canary", "canary-input"] as const).find((f) => values[f]);
           if (clash) throw new CliError(`audit: --${clash} can't be combined with --input yet.`);
+        }
+
+        const shape = values.shape;
+        if (shape !== undefined && !(SHAPE_VALUES as readonly string[]).includes(shape)) {
+          throw new CliError(`audit: --shape must be stream or all-at-once, got "${shape}".`);
         }
 
         let serverTimings: { origin: string; token: string; runs: number } | undefined;
@@ -186,6 +201,7 @@ const COMMANDS = {
           csp: values.csp,
           chat: chatRun ? { input: values.input, prompt: values.prompt! } : undefined,
           serverTimings,
+          shape: shape as ShapeOverride | undefined,
         });
       } catch (err) {
         if (!values["no-report"]) console.log("no report written: the audit stopped on the error below");
