@@ -209,7 +209,10 @@ try {
     check(/re-test: caliper audit 'http:\/\/127\.0\.0\.1:\d+\/ghost\?mode=ignore' .*--request 'POST \/ghost\/reply' .*--ghost-tokens .*--currency '€'$/m.test(block) && !stdout.includes(TOKEN), "ignore: the re-test command, single-quoted for a shell, never the token");
     check(/^\s+✗ ghost tokens\s+poor — /m.test(stdout), "ignore: a ghost tokens line in the summary");
     check(html.includes('<h2 id="ghost-h">Ghost tokens</h2>') && html.includes("(measured)") && html.includes("(estimate)") && html.includes("(calculated)") && html.includes("What-if per 1,000 answers (estimate)"), "ignore: the report's section with labelled numbers and the what-if table");
-    check(html.indexOf("<h3>Measured</h3>") < html.indexOf("<h3>Things to check</h3>") && html.indexOf("<h3>Things to check</h3>") < html.indexOf('class="fix"') && html.indexOf('class="fix"') < html.indexOf("<h3>Read more</h3>") && html.indexOf("<h3>Read more</h3>") < html.indexOf("<h3>Re-test</h3>"), "ignore: the report's order is Measured → Things to check → Fix → Read more → Re-test");
+    // Within the Ghost tokens section (other sections use the same headings).
+    const section = html.slice(html.indexOf('<h2 id="ghost-h">'));
+    const at = (needle) => section.indexOf(needle);
+    check(at("<h3>Measured</h3>") >= 0 && at("<h3>Measured</h3>") < at("<h3>Things to check</h3>") && at("<h3>Things to check</h3>") < at('class="fix"') && at('class="fix"') < at("<h3>Read more</h3>") && at("<h3>Read more</h3>") < at("<h3>Re-test</h3>"), "ignore: the report's order is Measured → Things to check → Fix → Read more → Re-test");
   }
   {
     const before = providerCalls.length;
