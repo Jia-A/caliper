@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs, type ParseArgsConfig } from "node:util";
+import { statSync } from "node:fs";
 import { SHAPE_VALUES, type ShapeOverride } from "./shape.js";
 import { CliError, messageOf } from "./errors.js";
 import type { Measure } from "./types.js";
@@ -16,7 +17,7 @@ const USAGE = `Usage:
       [--step <text> | --step-selector <css>]... [--runs 3] [--headed] [--auth <path>] [--timeout 60000]
       [--request <"METHOD /path" | regex>] [--report <path> | --no-report] [--settle-ms 2000] [--stop <text>] [--double]
       [--canary] [--canary-input <selector>] [--csp] [--server-timings <origin> [--server-runs 3]]
-      [--shape stream|all-at-once] [--ghost-tokens [--price-in <n>] [--price-out <n>] [--currency <symbol>]]
+      [--repo <path>] [--shape stream|all-at-once] [--ghost-tokens [--price-in <n>] [--price-out <n>] [--currency <symbol>]]
       Measure time from clicking the --measure button to first painted output,
       and break it down using the AI request (auto-detected, or --request: "POST
       /generate" for that method and exact path, or a regex on the URL; a run where
@@ -72,6 +73,16 @@ const USAGE = `Usage:
       large reply on a slow link look the same; or the runs disagree), with the
       evidence and the content-type. --shape stream|all-at-once sets it instead; it
       then says "set by user" and still shows what was detected.
+      "pre-flight" says how long from the click (or send) until the AI call started:
+      the browser's part (click → request sent) plus the server's part (request
+      arrived → first AI call started, from the marked visits' records; needs
+      --server-timings and caliper-timings' autoMarks, else N/A), with the network
+      beside it, never added in. It ranks every call and mark span that started
+      before the AI call, merges overlapping calls instead of adding them up, shows
+      the time with no outgoing call apart, and for the 3 slowest calls points to
+      where their host or path appears in --repo <path> (default: the current
+      folder; a read-only text search; node_modules, .next, dist, build and .git
+      are skipped). Scale (provisional): good up to 300 ms, poor over 1000 ms.
       --ghost-tokens times what the AI keeps generating after the user stops or
       leaves: the --stop run (needs --stop) and one walk-away run that sends the tab
       to about:blank 500 ms after the first word. With --server-timings (and
@@ -160,6 +171,7 @@ const COMMANDS = {
       "price-in": { type: "string" },
       "price-out": { type: "string" },
       currency: { type: "string" },
+      repo: { type: "string" },
     },
     optionalValues: { report: DEFAULT_REPORT },
     async run({ url, values, order }) {
@@ -197,6 +209,17 @@ const COMMANDS = {
         const currency = values.currency ?? "$";
         if (!/^\S{1,4}$/u.test(currency)) throw new CliError(`audit: --currency must be a symbol of 1 to 4 characters (e.g. $, €, CHF), got "${currency}".`);
 
+        if (values.repo !== undefined && values["server-timings"] === undefined) throw new CliError("audit: --repo needs --server-timings (code pointers are for the calls the server recorded).");
+        const repo = values.repo ?? process.cwd();
+        let repoIsDir = false;
+        try {
+          repoIsDir = statSync(repo).isDirectory();
+        } catch {}
+        if (!repoIsDir) throw new CliError(`audit: --repo must be a folder, got "${repo}".`);
+        // The command as run, for the findings' re-test lines. Single quotes, so a shell takes every
+        // argument as it is ($, backticks and ! included). The token is in the environment, never here.
+        const retest = `caliper ${process.argv.slice(2).map((a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replaceAll("'", "'\\''")}'`)).join(" ")}`;
+
         let serverTimings: { origin: string; token: string; runs: number } | undefined;
         if (values["server-runs"] !== undefined && values["server-timings"] === undefined) {
           throw new CliError("audit: --server-runs needs --server-timings <origin>.");
@@ -229,14 +252,9 @@ const COMMANDS = {
           chat: chatRun ? { input: values.input, prompt: values.prompt! } : undefined,
           serverTimings,
           shape: shape as ShapeOverride | undefined,
-          ...(ghostTokens && {
-            ghost: {
-              prices: { in: price(values["price-in"], "--price-in"), out: price(values["price-out"], "--price-out"), currency },
-              // The command as run, for the report's re-test line; the token is in the environment, never here.
-              // Single quotes, so a shell takes every argument as it is ($, backticks and ! included).
-              retest: `caliper ${process.argv.slice(2).map((a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replaceAll("'", "'\\''")}'`)).join(" ")}`,
-            },
-          }),
+          repo,
+          retest,
+          ...(ghostTokens && { ghost: { prices: { in: price(values["price-in"], "--price-in"), out: price(values["price-out"], "--price-out"), currency }, retest } }),
         });
       } catch (err) {
         if (!values["no-report"]) console.log("no report written: the audit stopped on the error below");

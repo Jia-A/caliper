@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { describeShape, shapeEvidence, type FingerprintReport, type ShapeOverride } from "./shape.js";
+import { describePreflight, type PreflightInput, type PreflightReport, type PreflightVisit } from "./preflight.js";
+import { findInRepo } from "./codesearch.js";
 import { describeGhost, GHOST_LEAVE_AFTER_MS, parseGhostRecord, type GhostExperiment, type GhostLine, type GhostReport, type GhostServer, type Prices } from "./ghost.js";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -96,6 +98,8 @@ export interface AuditOptions {
   serverTimings: ServerTimingsOptions | undefined; // --server-timings, with CALIPER_TOKEN
   shape?: ShapeOverride; // --shape: the user's answer shape, shown as set by user
   ghost?: { prices: Prices; retest: string }; // --ghost-tokens, with --price-in / --price-out / --currency
+  repo?: string; // --repo: the local project Pre-Flight's code pointers search (default: the current folder)
+  retest?: string; // the command as run, for the findings' re-test line
 }
 
 /** --server-timings: the named origin, CALIPER_TOKEN, and --server-runs (1–10, cli.ts). */
@@ -154,7 +158,7 @@ function methodPath(method: string, path: string, via: RequestMatcher["via"]): R
 
 const requestName = (method: string, url: string) => `${method} ${new URL(url).pathname}`;
 
-export async function audit({ url, measure, output, steps, runs, headed, auth, timeout, settleMs, request, report, stop, double, canary, canaryInput, csp, chat, serverTimings, shape, ghost }: AuditOptions): Promise<void> {
+export async function audit({ url, measure, output, steps, runs, headed, auth, timeout, settleMs, request, report, stop, double, canary, canaryInput, csp, chat, serverTimings, shape, ghost, repo, retest }: AuditOptions): Promise<void> {
   // --auth is optional: without it there's no saved session, never an implicit ./auth.json.
   const authPath = auth === undefined ? undefined : resolve(auth);
   if (authPath && !existsSync(authPath)) {
@@ -273,6 +277,15 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
     const serverList: HintList | null = serverReport?.block ? serverHints(serverReport.block) : null;
     if (serverList) console.log(formatHints(serverList));
 
+    // Pre-Flight Time: from the marked visits (browser and server part of the same request), or
+    // the browser's part only (N/A) without --server-timings.
+    const preflightInput: PreflightInput = !serverTimings
+      ? browserOnlyPreflight(loaded)
+      : serverReport?.visits.length ? { kind: "visits", visits: serverReport.visits }
+      : { kind: "unavailable", why: serverReport?.lines.at(-1)?.replace(/^Server timings \? — /, "") ?? "no marked visit succeeded" };
+    const preflight = describePreflight(preflightInput, (c) => findInRepo(repo ?? process.cwd(), c), retest ?? "");
+    console.log(formatPreflight(preflight));
+
     // --ghost-tokens: the Stop run (shared with the stop check) and a walk-away run are stamped
     // like marked visits when --server-timings can, so the server's record says what the model call
     // did after the client left. Otherwise why not, in words, for the report.
@@ -367,6 +380,7 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
           canaryReport.status === "warn" && cspResult?.headersRead && cspResult.enforced.length === 0 ? " (no CSP backup)" : undefined,
       }] : []),
       ...(cspReport ? [{ name: "csp", report: cspReport }] : []),
+      { name: "pre-flight", report: { status: preflight.status, verdict: preflight.verdict, checks: [], notes: [] } },
       ...(ghostReport ? [{ name: "ghost tokens", report: { status: ghostReport.status, verdict: ghostReport.verdict, checks: [], notes: [] } }] : []),
     ];
     // Advice: only from numbers this run measured; the streaming span as the verdict above uses it.
@@ -429,6 +443,7 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
         advice,
         fingerprint,
         ghost: ghostReport,
+        preflight,
       });
       const existed = existsSync(reportPath);
       writeFileSync(reportPath, html);
@@ -966,7 +981,7 @@ async function markedVisits(
   };
   const unknown = (reason: string) => {
     say(`Server timings ? — ${reason}`);
-    return { lines, block: null };
+    return { lines, block: null, visits: [] };
   };
   // A run whose AI request wasn't identified might have picked another endpoint, so it blocks the
   // key. Runs that failed to load are left out; the key comes from the runs that loaded.
@@ -1003,6 +1018,7 @@ async function markedVisits(
   say(`Server timings — pre-check: feature on, token accepted (expected 400 on the test id ${PRECHECK_ID})`);
 
   const succeeded: { visit: number; record: ServerRecord; uiStream: boolean }[] = [];
+  const preflightVisits: PreflightVisit[] = [];
   for (let visit = 1; visit <= runs; visit++) {
     const label = `marked visit ${visit} of ${runs}`;
     const got = await markedVisit(context, options, { origin, token }, key, keyNote);
@@ -1010,12 +1026,15 @@ async function markedVisits(
     if (typeof got.result === "string") {
       unknown(`${label}: ${got.result}`);
       for (const line of got.hints) say(`    ${line}`);
-    } else succeeded.push({ visit, record: got.result, uiStream: got.uiStream });
+    } else {
+      succeeded.push({ visit, record: got.result, uiStream: got.uiStream });
+      preflightVisits.push({ visit, browser: got.browser!, server: { calls: got.result.calls, marks: got.result.at } });
+    }
   }
   if (!succeeded.length) return unknown(`0 of ${plural(runs, "marked visit")} succeeded`);
   const block = serverBlock(succeeded, runs);
   console.log(formatServerBlock(block));
-  return { lines, block };
+  return { lines, block, visits: preflightVisits };
 }
 
 // One marked visit: stamps the first request after the click that matches the key, then
@@ -1027,7 +1046,7 @@ async function markedVisit(
   { origin, token }: { origin: string; token: string },
   key: MatchKey,
   keyNote: string // which runs the key came from, for every line about this visit
-): Promise<{ sent: string | null; result: ServerRecord | string; hints: string[]; uiStream: boolean }> {
+): Promise<{ sent: string | null; result: ServerRecord | string; hints: string[]; uiStream: boolean; browser?: PreflightVisit["browser"] }> {
   const fail = (reason: string, hints: string[] = []) => ({ sent: null, result: reason, hints, uiStream: false });
   const runId = randomUUID();
   const matched: Request[] = [];
@@ -1083,6 +1102,7 @@ async function markedVisit(
   const sent = `x-caliper-run ${runId} on ${stamped.method()} ${stamped.url()} (matched ${keyText(key)})${keyNote}`;
   // Read from the response the browser got, not from the server's record.
   const uiStream = picked.response?.headers()[UI_STREAM_HEADER] !== undefined;
+  const browser = browserPart(result);
 
   const recordUrl = `${origin}/__caliper/timings/${runId}`;
   let res: globalThis.Response;
@@ -1096,7 +1116,7 @@ async function markedVisit(
     return { sent, result: res.status === 404 ? `token OK and wrapper present, but no record for run ${runId}.` : `fetching ${recordUrl} got HTTP ${res.status}.`, hints: [], uiStream };
   }
   try {
-    return { sent, result: parseServerRecord(await res.json(), runId), hints: [], uiStream };
+    return { sent, result: parseServerRecord(await res.json(), runId), hints: [], uiStream, browser };
   } catch {
     return { sent, result: `the record for run ${runId} isn't JSON.`, hints: [], uiStream };
   }
@@ -1665,6 +1685,53 @@ function formatGhost(r: GhostReport): string {
     ...(r.fix ? [`    ${r.fix}`] : []),
     ...(r.readMore.length ? [`    read more: ${r.readMore.join(" · ")}`] : []),
     `    re-test: ${r.retest}`,
+    ...r.footnotes.map((f) => `    * ${f}`),
+  ].join("\n");
+}
+
+// The browser's part of a run for Pre-Flight Time: click (or send) → AI request sent, sent →
+// first body byte, and click → first word. null where it wasn't measured.
+function browserPart(result: RunResult): PreflightVisit["browser"] {
+  const { clickAt } = result.timing;
+  const r = result.pick.request;
+  const firstByte = result.reply.firstByteAt ?? r.firstByte;
+  return {
+    clickToSentMs: r.start === null ? null : r.start - clickAt,
+    sentToFirstByteMs: r.start === null || firstByte === null ? null : firstByte - r.start,
+    timeToFirstWordMs: result.ms,
+  };
+}
+
+// Without --server-timings: the medians of the measured runs' browser parts.
+function browserOnlyPreflight(loaded: LoadedRun[]): PreflightInput {
+  const parts = loaded.map(({ result }) => browserPart(result));
+  const med = (xs: (number | null)[]) => median(xs.filter((x): x is number => x !== null));
+  return { kind: "browser-only", clickToSentMs: med(parts.map((p) => p.clickToSentMs)), sentToFirstByteMs: med(parts.map((p) => p.sentToFirstByteMs)) };
+}
+
+function formatPreflight(r: PreflightReport): string {
+  const tag = (l: { label: string | null }) => (l.label ? ` (${l.label})` : "");
+  const scale = r.timeline ? r.timeline.aiStart : 0;
+  const bar = (from: number, to: number) => {
+    const width = 40;
+    const a = Math.round((from / scale) * width);
+    const b = Math.max(a + 1, Math.round((to / scale) * width));
+    return `${" ".repeat(a)}${"█".repeat(b - a)}${" ".repeat(Math.max(0, width - b))}`;
+  };
+  return [
+    "pre-flight check",
+    `    ${r.verdict}`,
+    ...r.lines.map((l) => `      · ${l.text}${tag(l)}`),
+    ...(r.items.length ? ["    before the AI call, slowest first (measured; share of the time to first word):"] : []),
+    ...r.items.flatMap((i) => [
+      `      ${String(i.ms).padStart(6)} ms${i.share === null ? "" : `  ${String(Math.round(i.share * 100)).padStart(3)}%`}  ${i.label}${i.visits > 1 ? `  (${i.visits} visits)` : ""}`,
+      ...i.pointers.map((p) => `                ${p}`),
+    ]),
+    ...(r.timeline && scale > 0 ? [`    timeline, marked visit ${r.timeline.visit} (0 → AI call at ${Math.round(scale)} ms):`, ...r.timeline.bars.map((b) => `      |${bar(b.from, b.to)}| ${b.label}`)] : []),
+    ...(r.thingsToCheck.length ? ["    things to check:", ...r.thingsToCheck.map((t) => `      - ${t}`)] : []),
+    ...(r.fix ? [`    ${r.fix}`] : []),
+    ...(r.readMore.length ? [`    read more: ${r.readMore.join(" · ")}`] : []),
+    ...(r.retest ? [`    re-test: ${r.retest}`] : []),
     ...r.footnotes.map((f) => `    * ${f}`),
   ].join("\n");
 }
