@@ -130,6 +130,7 @@ export class CaliperRun {
     const call: CallRecord = { n, method, host, path, ai, start: at(), bodyTracked: false };
     calls.push(call);
     this.#autoMark(`call${n}Start`, call.start);
+    let tooBig = false;
     const bodyDone = (t: number) => {
       this.#autoMark(`call${n}BodyEnd`, t);
       this.#afterGone(call, t);
@@ -155,6 +156,27 @@ export class CaliperRun {
       },
       bytes: (count: number) => {
         call.bytes = (call.bytes ?? 0) + count;
+      },
+      format: (format) => {
+        if (call.format !== undefined) return;
+        call.format = format;
+        if (format === "unknown") delete call.textCharsAfterGone; // bytes only: no count was made
+      },
+      text: (chars: number) => {
+        if (tooBig) return;
+        call.textChars = (call.textChars ?? 0) + chars;
+        if (this.#clientGone !== null) call.textCharsAfterGone = (call.textCharsAfterGone ?? 0) + chars;
+      },
+      usage: (inputTokens, outputTokens) => {
+        if (tooBig) return;
+        call.usage = { ...call.usage, ...(inputTokens !== undefined && { inputTokens }), ...(outputTokens !== undefined && { outputTokens }) };
+      },
+      eventTooBig: () => {
+        tooBig = true;
+        delete call.textChars;
+        delete call.textCharsAfterGone;
+        delete call.usage;
+        this.#problem(`call ${n}: an event over 1 MB; text and usage not counted`);
       },
       end: () => {
         call.end = at();
@@ -182,7 +204,10 @@ export class CaliperRun {
       this.#goneVia = via;
       for (const call of this.#calls ?? []) {
         const open = call.bodyTracked && call.end === undefined && call.cancelled === undefined && call.error === undefined;
-        if (open) call.bytesAtGone = call.bytes ?? 0;
+        if (open) {
+          call.bytesAtGone = call.bytes ?? 0;
+          if (call.bodyTracked && call.format !== "unknown") call.textCharsAfterGone = 0; // an event stream may still start counting
+        }
       }
       this.#callChanged();
     } catch (err) {

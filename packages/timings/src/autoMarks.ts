@@ -15,7 +15,13 @@ export type CallInfo = { method: string; host: string; path: string; ai: boolean
 // untracked (left alone: not an AI call, or it couldn't be wrapped).
 export type BodyHandling = "tracked" | "empty" | "untracked";
 
+import { eventReader, type StreamFormat } from "./events.ts";
+
 export interface CallHandle {
+  format(format: StreamFormat): void;
+  text(chars: number): void;
+  usage(inputTokens: number | undefined, outputTokens: number | undefined): void;
+  eventTooBig(): void;
   headers(status: number, body: BodyHandling): void;
   bytes(n: number): void;
   end(): void;
@@ -221,6 +227,12 @@ function trackBody(res: Response, call: CallHandle, aborted: (err: unknown) => b
   const bodyOf = findGetter(proto, "body");
   if (!bodyOf || !Object.isExtensible(res)) return "untracked";
   if (bodyOf.call(res) === null) return "empty";
+  let contentType = "";
+  try {
+    contentType = res.headers.get("content-type") ?? "";
+  } catch {
+    // unreadable: counted as not an event stream
+  }
 
   let source: unknown = null;
   let wrapped: ReadableStream<Uint8Array> | null = null;
@@ -232,7 +244,7 @@ function trackBody(res: Response, call: CallHandle, aborted: (err: unknown) => b
     if (src !== source) {
       source = src;
       try {
-        wrapped = passThrough(src, call, aborted);
+        wrapped = passThrough(src, call, aborted, contentType);
       } catch {
         wrapped = src; // can't wrap here: the app reads the real stream, uncounted
       }
@@ -280,8 +292,29 @@ function trackBody(res: Response, call: CallHandle, aborted: (err: unknown) => b
 // Passes the source's chunks through as the reader asks for them: highWaterMark 0, so nothing is
 // read ahead, and each chunk reaches the app as it arrives, same bytes and same boundaries. A byte
 // stream, like fetch's own, so BYOB readers still work. Errors are the source's own errors.
-function passThrough(src: ReadableStream<Uint8Array>, call: CallHandle, aborted: (err: unknown) => boolean): ReadableStream<Uint8Array> {
+// An event stream's chunks also go through eventReader (numbers only), just before they're passed
+// on: enqueue hands the chunk's buffer to the app, so it can't be read after. Anything else is
+// format "unknown", bytes only.
+function passThrough(src: ReadableStream<Uint8Array>, call: CallHandle, aborted: (err: unknown) => boolean, contentType: string): ReadableStream<Uint8Array> {
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  let events: ReturnType<typeof eventReader> | null = null;
+  if (/^\s*text\/event-stream/i.test(contentType)) {
+    events = eventReader({
+      format: (f) => call.format(f),
+      text: (n) => call.text(n),
+      usage: (i, o) => call.usage(i, o),
+      tooBig: () => call.eventTooBig(),
+    });
+  } else {
+    safely(() => call.format("unknown"));
+  }
+  const parse = (f: () => void) => {
+    try {
+      f();
+    } catch {
+      events = null; // the count stops; the app's stream doesn't
+    }
+  };
   let over = false;
   const last = (f: () => void) => {
     if (over) return;
@@ -301,6 +334,7 @@ function passThrough(src: ReadableStream<Uint8Array>, call: CallHandle, aborted:
           throw err;
         }
         if (next.done) {
+          parse(() => events?.end());
           last(() => call.end());
           controller.close();
           controller.byobRequest?.respond(0);
@@ -308,6 +342,8 @@ function passThrough(src: ReadableStream<Uint8Array>, call: CallHandle, aborted:
         }
         if (next.value.byteLength === 0) return; // a byte stream carries no empty chunks (nor does fetch's)
         const n = next.value.byteLength;
+        const chunk = next.value;
+        parse(() => events?.push(chunk));
         safely(() => call.bytes(n));
         controller.enqueue(next.value);
       },

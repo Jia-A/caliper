@@ -57,6 +57,15 @@ export type CallRecord = {
   bytesAtGone?: number;
   bytesAfterGone?: number;
   endAfterGoneMs?: number;
+  // AI calls whose body is tracked: the stream's format ("unknown": not an event stream, or no
+  // event of a known format: bytes only). usage: the provider's own token numbers, when it sent
+  // them (measured; usually once, at the end, so a call stopped early has none). textChars: code
+  // points of answer text that arrived; textCharsAfterGone: of those, after the client left.
+  // Numbers only: the text itself is never recorded.
+  format?: "openai-chat" | "openai-responses" | "anthropic" | "gemini" | "unknown";
+  usage?: { inputTokens?: number; outputTokens?: number };
+  textChars?: number;
+  textCharsAfterGone?: number;
 };
 
 // role: a lowercase name, or "?" when the app's wasn't one. bytes: the content's UTF-8 length,
