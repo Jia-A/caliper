@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderReport, serverSection, serverTop, type ReportInput } from "../src/report.ts";
+import { describeShape } from "../src/shape.ts";
 import { formatServerBlock, parseServerRecord, serverBlock, type ServerRecord, type ServerReport } from "../src/serverblock.ts";
 
 // The visits of one block, from plain records (id is the run id each one is parsed against).
@@ -228,7 +229,7 @@ function input(server: ServerReport | null): ReportInput {
     summary: { cold: 500, coldUnidentified: false, median: null, worst: 500, warm: 0, warmFailed: 0, warmUnidentified: 0 },
     runs: [{ run: 1, total: 500, request: null, segments: [], clock: null, reply: { firstByte: null, preReply: [], firstWord: "Hello" } }],
     failed: [], unidentified: [], requestFailed: [], stop: null, double: null, canary: null, csp: null,
-    streaming: { status: "unknown", verdict: "Inconclusive", checks: [], notes: [] }, checks: [], server, advice: [],
+    streaming: { status: "unknown", verdict: "Inconclusive", checks: [], notes: [] }, checks: [], server, advice: [], fingerprint: describeShape([], undefined),
     hints: { browser: null, server: null },
     verdict: ["People waited a median of 500 ms for the first word (1 warm run)."],
     bars: { browser: null, server: null },

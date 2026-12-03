@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { browserBar, browserHints, coldGaps, coldOpposite, formatHints, serverBar, serverHints, STREAMS_MIN_MS, streamingVerdict, verdictLines, type Bar, type HintList } from "../src/hints.ts";
 import { adviceItems, formatAdvice, STREAMS_MIN_MS as ADVICE_STREAMS_MIN_MS } from "../src/advice.ts";
 import { renderReport, serverTop, type ReportInput } from "../src/report.ts";
+import { describeShape } from "../src/shape.ts";
 import { formatServerBlock, parseServerRecord, serverBlock, type ServerRecord } from "../src/serverblock.ts";
 import type { Segment, SegmentKey } from "../src/types.ts";
 
@@ -186,7 +187,7 @@ function input(hints: HintList | null, server: ReportInput["server"], serverList
     url: "http://127.0.0.1/x", measure: { name: "^go$" }, chat: null, output: "#out", steps: [], startedAt: new Date(0),
     summary: { cold: 500, coldUnidentified: false, median: 500, worst: 500, warm: 1, warmFailed: 0, warmUnidentified: 0 },
     runs: [], failed: [], unidentified: [], requestFailed: [], stop: null, double: null, canary: null, csp: null,
-    streaming: { status: "unknown", verdict: "Inconclusive", checks: [], notes: [] }, checks: [], server, advice: [],
+    streaming: { status: "unknown", verdict: "Inconclusive", checks: [], notes: [] }, checks: [], server, advice: [], fingerprint: describeShape([], undefined),
     hints: { browser: hints, server: serverList },
     ...extra,
   };
