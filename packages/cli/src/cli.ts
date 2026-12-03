@@ -52,7 +52,9 @@ const USAGE = `Usage:
       --output may then be the message list; the first word is its first new
       visible text after the AI request's first byte, so your own message (an
       avatar or name in it included), images, hidden text and placeholders like
-      "Thinking…" don't count. Each run prints what it timed ("first word shows"). Not yet combinable with --stop, --double or --canary.
+      "Thinking…" don't count. Each run prints what it timed ("first word shows"). Works with --stop
+      and --ghost-tokens (their first word is the first change after the reply's first byte); not yet
+      combinable with --double or --canary.
       --server-timings <origin> (with CALIPER_TOKEN set) adds --server-runs marked
       visits (default 3, 1 to 10) after the runs: in each, the first request after
       the click that matches the AI request the runs picked (method, origin, path;
@@ -175,7 +177,7 @@ const COMMANDS = {
         if (values["no-report"] && values.report !== undefined) throw new CliError("audit: pass --report <path> or --no-report, not both.");
         if (values.input && values.prompt === undefined) throw new CliError("audit: --input needs --prompt <text>.");
         if (chatRun) {
-          const clash = (["stop", "double", "canary", "canary-input"] as const).find((f) => values[f]);
+          const clash = (["double", "canary", "canary-input"] as const).find((f) => values[f]);
           if (clash) throw new CliError(`audit: --${clash} can't be combined with --input yet.`);
         }
 
@@ -189,7 +191,6 @@ const COMMANDS = {
           const stray = (["price-in", "price-out", "currency"] as const).find((f) => values[f] !== undefined);
           if (stray) throw new CliError(`audit: --${stray} needs --ghost-tokens.`);
         }
-        if (ghostTokens && chatRun) throw new CliError("audit: --ghost-tokens can't be combined with --input yet.");
         if (values["price-in"] !== undefined && values["price-out"] === undefined) {
           throw new CliError("audit: --price-in needs --price-out (ghost tokens are output tokens).");
         }

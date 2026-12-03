@@ -287,7 +287,7 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
       const stamp = ghostStamp && typeof ghostStamp !== "string" ? stampRequests(page, ghostStamp) : null;
       let stopClickedAt: number | null = null;
       try {
-        const result = await stopOnce(page, { url, measure, output, steps, timeout, settleMs, request: locked, ...(stamp && { beforeTrigger: stamp.beforeTrigger }) }, stopPattern, () => (stopClickedAt = Date.now()));
+        const result = await stopOnce(page, { url, measure, output, steps, timeout, settleMs, request: locked, chat, ...(stamp && { beforeTrigger: stamp.beforeTrigger }) }, stopPattern, () => (stopClickedAt = Date.now()));
         stopReport = describeStop(result);
         console.log(formatChecks("stop check", stopReport));
         if (ghost) ghostRuns.push(await ghostStop(result, stopReport, ghostStamp, stamp, stopClickedAt, timeout));
@@ -304,7 +304,7 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
       page.setDefaultTimeout(timeout);
       const stamp = ghostStamp && typeof ghostStamp !== "string" ? stampRequests(page, ghostStamp) : null;
       try {
-        const left = await leaveOnce(page, { url, measure, output, steps, timeout, settleMs, request: locked, ...(stamp && { beforeTrigger: stamp.beforeTrigger }) });
+        const left = await leaveOnce(page, { url, measure, output, steps, timeout, settleMs, request: locked, chat, ...(stamp && { beforeTrigger: stamp.beforeTrigger }) });
         ghostRuns.push(
           !left.left ? { kind: "leave", skipped: left.why, server: null }
           : { kind: "leave", browser: { kind: "leave" }, server: await ghostServer(ghostStamp, stamp, left.leftAt, timeout) }
@@ -1104,7 +1104,7 @@ async function markedVisit(
 
 // Loads the page, clicks the --step buttons, types --prompt into --input and installs the chat
 // watcher. Returns the send: a click on the --measure button if given, else Enter in --input.
-async function prepareChatRun(page: Page, { url, measure, output, steps, timeout }: MeasureOptions, chat: ChatOptions): Promise<() => Promise<void>> {
+async function prepareChatRun(page: Page, { url, measure, output, steps, timeout, settleMs }: MeasureOptions, chat: ChatOptions): Promise<() => Promise<void>> {
   await loadAndStep(page, url, steps, timeout);
 
   const { prompt } = chat;
@@ -1131,12 +1131,26 @@ async function prepareChatRun(page: Page, { url, measure, output, steps, timeout
 
   // Runs in the browser, like the click watcher. It only records changes; Caliper picks the AI
   // request, the first word and done from them (finishRun).
-  const watcherArgs: [string, string, boolean, string] = [output, input, !!button, prompt];
-  await page.evaluate(([outputSelector, inputSelector, viaClick, prompt]) => {
+  const watcherArgs: [string, string, boolean, string, number, number] = [output, input, !!button, prompt, settleMs, DONE_CAP_MS];
+  await page.evaluate(([outputSelector, inputSelector, viaClick, prompt, settleMs, capMs]) => {
     const container = document.querySelector(outputSelector)!;
     window.__caliperRead = () => container.textContent ?? "";
     window.__caliperChanges = [];
     window.__caliperRecording = true;
+    // The settle window, as the click watcher keeps it, for the Stop and walk-away runs: the last
+    // change, and done once the output has been unchanged for settle-ms (or capped).
+    window.__caliperLastChangeAt = -1;
+    let resolveDone!: (done: DoneTiming) => void;
+    window.__caliperDone = new Promise((resolve) => (resolveDone = resolve));
+    let firstAt: number | null = null;
+    const watchSettle = () => {
+      if (!window.__caliperRecording) return;
+      const t = performance.now();
+      const last = window.__caliperLastChangeAt;
+      if (t - last >= settleMs) return resolveDone({ settled: true, doneAt: last });
+      if (t - firstAt! > capMs) return resolveDone({ settled: false, lastChangeAt: last });
+      requestAnimationFrame(watchSettle);
+    };
 
     // The new visible text an added or edited node shows, or null when it doesn't count. Only
     // text counts: an element without visible text (an image loading, an empty wrapper) and
@@ -1160,8 +1174,14 @@ async function prepareChatRun(page: Page, { url, measure, output, steps, timeout
     // Changes are stamped in the next animation frame, like the click watcher's.
     let pending: string[] = [];
     const flush = () => {
-      window.__caliperChanges.push({ at: performance.now(), text: pending[0]! });
+      const t = performance.now();
+      window.__caliperChanges.push({ at: t, text: pending[0]! });
       pending = [];
+      window.__caliperLastChangeAt = t;
+      if (firstAt === null) {
+        firstAt = t;
+        requestAnimationFrame(watchSettle);
+      }
     };
     const observer = new MutationObserver((records) => {
       if (!window.__caliperRecording) return observer.disconnect();
@@ -1380,9 +1400,9 @@ const STOP_PIXELS_MS = 1000;
 // Every outcome is returned as a result, never thrown, except the setup errors any run has.
 async function stopOnce(page: Page, options: MeasureOptions, stopPattern: RegExp, onStop?: () => void): Promise<StopResult> {
   // The watcher stops tracking once the output settles, so it mustn't settle before Stop.
-  let target: Locator;
+  let run: StartedRun;
   try {
-    target = await prepareRun(page, { ...options, settleMs: Math.max(options.settleMs, STOP_AFTER_MS + STILL_CHANGING_MS) });
+    run = await startRun(page, { ...options, settleMs: Math.max(options.settleMs, STOP_AFTER_MS + STILL_CHANGING_MS) });
   } catch (err) {
     // Playwright errors carry a multi-line call log; the first line is the message.
     return { kind: "load-failed", error: messageOf(err).split("\n")[0]!.trim() };
@@ -1394,10 +1414,10 @@ async function stopOnce(page: Page, options: MeasureOptions, stopPattern: RegExp
   try {
     const network = startNetworkCapture(page);
     await options.beforeTrigger?.(); // --ghost-tokens: the marked visit's stamping
-    await target.click();
+    await run.trigger();
     let timing: PageTiming;
     try {
-      timing = await waitForFirstWord(page, options);
+      timing = await run.firstWord(wire);
     } catch (err) {
       // waitForFirstWord throws a CliError only for the timeout; anything else is a real failure.
       if (!(err instanceof CliError)) throw err;
@@ -1475,24 +1495,62 @@ async function stopOnce(page: Page, options: MeasureOptions, stopPattern: RegExp
 // about:blank. Chrome then reports nothing more for the AI request (checked: no loadingFailed, no
 // requestfailed), so the browser side isn't measured here; the server's record is.
 async function leaveOnce(page: Page, options: MeasureOptions): Promise<{ left: true; leftAt: number } | { left: false; why: string }> {
-  let target: Locator;
+  let run: StartedRun;
   try {
-    target = await prepareRun(page, options);
+    run = await startRun(page, options);
   } catch (err) {
     return { left: false, why: `page failed to load: ${messageOf(err).split("\n")[0]!.trim()}` };
   }
-  await options.beforeTrigger?.();
-  await target.click();
+  const wire = await startWireCapture(page, await page.evaluate(() => performance.timeOrigin));
   try {
-    await waitForFirstWord(page, options);
+    await options.beforeTrigger?.();
+    await run.trigger();
+    await run.firstWord(wire);
   } catch (err) {
     if (!(err instanceof CliError)) throw err;
     return { left: false, why: messageOf(err).split("\n")[0]!.trim() };
+  } finally {
+    await wire.stop();
   }
   await sleep(GHOST_LEAVE_AFTER_MS);
   const leftAt = Date.now();
   await page.goto("about:blank");
   return { left: true, leftAt };
+}
+
+/** An extra run (Stop, walk-away) ready to go: how to start it, and how to wait for its first word. */
+interface StartedRun {
+  trigger: () => Promise<void>;
+  firstWord: (wire: Wire) => Promise<PageTiming>;
+}
+
+// A click run clicks --measure and its first word is the first output change. A chat run
+// (--prompt) types and sends, and its first word is the first change after the AI response's first
+// body byte, so a "Thinking…" placeholder shown before the reply doesn't count (as in the timed runs).
+async function startRun(page: Page, options: MeasureOptions): Promise<StartedRun> {
+  if (!options.chat) {
+    const target = await prepareRun(page, options);
+    return { trigger: () => target.click(), firstWord: () => waitForFirstWord(page, options) };
+  }
+  const send = await prepareChatRun(page, options, options.chat);
+  return {
+    trigger: send,
+    firstWord: async (wire) => {
+      const clickAt = await pageWait(page, () => window.__caliperSentAt, options.timeout + STALL_GRACE_MS, "the send to register");
+      return { clickAt, firstPaintAt: await waitForReplyChange(page, options, clickAt, wire) };
+    },
+  };
+}
+
+async function waitForReplyChange(page: Page, { output, timeout }: MeasureOptions, clickAt: number, wire: Wire): Promise<number> {
+  for (;;) {
+    const [now, changes] = await page.evaluate(() => [performance.now(), window.__caliperChanges] as const);
+    const firstByte = Math.min(...wire.candidates().flatMap((w) => (w.chunks.length ? [w.chunks[0]!.at] : [])));
+    const change = changes.find((c) => c.at >= firstByte);
+    if (change) return change.at;
+    if (now - clickAt > timeout) throw new CliError(`Timed out after ${timeout} ms: "${output}" never changed after the reply's first byte.${inFlightLines(wire, clickAt, now)}`);
+    await sleep(OBSERVE_POLL_MS);
+  }
 }
 
 /** Where --ghost-tokens' stamped runs send the token: the marked visits' key and origin. */
