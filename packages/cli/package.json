@@ -63,6 +63,7 @@
     "test:failed": "npm run -s build >/dev/null && node test/failed.test.mjs",
     "test:stall": "npm run -s build >/dev/null && node test/stall.test.mjs",
     "test:compose": "npm run -s build >/dev/null && node test/compose.test.mjs",
-    "test:shape": "node --test test/shape.test.ts && npm run -s build >/dev/null && node test/shape.test.mjs"
+    "test:shape": "node --test test/shape.test.ts && npm run -s build >/dev/null && node test/shape.test.mjs",
+    "test:ghost": "node --test test/ghost.test.ts && npm run -s build >/dev/null && node test/ghost.test.mjs"
   }
 }
