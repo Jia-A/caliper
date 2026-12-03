@@ -20,7 +20,7 @@ export interface CallHandle {
   bytes(n: number): void;
   end(): void;
   cancelled(): void;
-  failed(stage: "request" | "body"): void;
+  failed(stage: "request" | "body", aborted: boolean): void;
 }
 
 // The run's side: what the wrapper reports a call to. Implemented in run.ts.
@@ -84,6 +84,15 @@ export function uninstallAutoMarks(): boolean {
   return true;
 }
 
+// The error's own name, as fetch and AbortSignal set it; nothing else is read from it.
+const isAbort = (err: unknown) => {
+  try {
+    return (err as { name?: unknown } | null)?.name === "AbortError";
+  } catch {
+    return false;
+  }
+};
+
 function safely(f: () => void) {
   try {
     f();
@@ -96,31 +105,35 @@ function wrapFetch(real: typeof fetch, state: { on: boolean }): typeof fetch {
   return function fetch(this: unknown, ...args: Parameters<typeof globalThis.fetch>): Promise<Response> {
     let call: CallHandle | null = null;
     let ai = false;
+    let signal: AbortSignal | null = null;
     try {
-      if (state.on) [call, ai] = begin(args);
+      if (state.on) [call, ai, signal] = begin(args);
     } catch {
       call = null;
     }
     if (call === null) return Reflect.apply(real, this, args);
     const c = call;
+    // Stopped by its own signal, whatever the reason it was aborted with (Next.js aborts
+    // request.signal with an error named ResponseAborted), or by an AbortError.
+    const aborted = (err: unknown) => isAbort(err) || signalFired(signal);
     let pending: Promise<Response>;
     try {
       pending = Reflect.apply(real, this, args);
     } catch (err) {
-      safely(() => c.failed("request"));
+      safely(() => c.failed("request", aborted(err)));
       throw err;
     }
     return pending.then(
       (res) => {
         try {
-          c.headers(res.status, ai ? trackBody(res, c) : "untracked");
+          c.headers(res.status, ai ? trackBody(res, c, aborted) : "untracked");
         } catch {
           // Recording failed: the response is still the app's, untouched or tracked.
         }
         return res;
       },
       (err: unknown) => {
-        safely(() => c.failed("request"));
+        safely(() => c.failed("request", aborted(err)));
         throw err;
       },
     );
@@ -129,23 +142,33 @@ function wrapFetch(real: typeof fetch, state: { on: boolean }): typeof fetch {
 
 const STANDARD_METHODS = ["DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH"];
 
-// The call's handle and whether it's an AI call, or [null] when it isn't recorded (outside a
-// track(), not http(s), over the limit). Throws on anything unexpected: the wrapper then passes the
-// call through.
-function begin([input, init]: Parameters<typeof fetch>): [CallHandle | null, boolean] {
+const signalFired = (signal: AbortSignal | null) => {
+  try {
+    return signal?.aborted === true;
+  } catch {
+    return false;
+  }
+};
+
+// The call's handle, whether it's an AI call, and its own signal; [null] when it isn't recorded
+// (outside a track(), not http(s), over the limit). Throws on anything unexpected: the wrapper then
+// passes the call through.
+function begin([input, init]: Parameters<typeof fetch>): [CallHandle | null, boolean, AbortSignal | null] {
   const sink = als?.getStore();
-  if (!sink) return [null, false];
+  if (!sink) return [null, false, null];
   let url: URL;
   let method: unknown;
+  let signal: AbortSignal | null;
   try {
     const req = typeof Request === "function" && input instanceof Request ? input : null;
     url = new URL(req ? req.url : input instanceof URL ? input.href : String(input));
     method = init?.method ?? req?.method ?? "GET";
+    signal = init?.signal ?? req?.signal ?? null;
   } catch {
     sink.problem("a call's URL or method couldn't be read; not recorded");
-    return [null, false];
+    return [null, false, null];
   }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return [null, false];
+  if (url.protocol !== "http:" && url.protocol !== "https:") return [null, false, null];
   // fetch upper-cases the standard methods; any other is kept as given when it's a plain word
   // (anything else could be text).
   const upper = typeof method === "string" ? method.toUpperCase() : "";
@@ -153,7 +176,7 @@ function begin([input, init]: Parameters<typeof fetch>): [CallHandle | null, boo
   const hostname = url.hostname;
   const ai = AI_HOSTS.includes(hostname) || sink.aiHosts.some((h) => typeof h === "string" && h.toLowerCase() === hostname);
   // url.host: name and port, never user:password. pathname: no query string, no fragment.
-  return [sink.begin({ method: shown, host: url.host, path: redactPath(url.pathname), ai }), ai];
+  return [sink.begin({ method: shown, host: url.host, path: redactPath(url.pathname), ai }), ai, signal];
 }
 
 // A path segment that looks like a secret becomes :redacted. Measured on Quill's outgoing URLs and
@@ -193,7 +216,7 @@ function findGetter(obj: object | null, name: string): ((this: Response) => unkn
 // reads. clone() and bodyUsed are the object's own (native) ones: the source stream is only touched
 // when the app reads, so they answer exactly as untracked. "untracked" (and the object left as it
 // was) when any of it can't be applied.
-function trackBody(res: Response, call: CallHandle): BodyHandling {
+function trackBody(res: Response, call: CallHandle, aborted: (err: unknown) => boolean): BodyHandling {
   const proto = Object.getPrototypeOf(res) as Record<string, unknown> | null;
   const bodyOf = findGetter(proto, "body");
   if (!bodyOf || !Object.isExtensible(res)) return "untracked";
@@ -209,7 +232,7 @@ function trackBody(res: Response, call: CallHandle): BodyHandling {
     if (src !== source) {
       source = src;
       try {
-        wrapped = passThrough(src, call);
+        wrapped = passThrough(src, call, aborted);
       } catch {
         wrapped = src; // can't wrap here: the app reads the real stream, uncounted
       }
@@ -257,7 +280,7 @@ function trackBody(res: Response, call: CallHandle): BodyHandling {
 // Passes the source's chunks through as the reader asks for them: highWaterMark 0, so nothing is
 // read ahead, and each chunk reaches the app as it arrives, same bytes and same boundaries. A byte
 // stream, like fetch's own, so BYOB readers still work. Errors are the source's own errors.
-function passThrough(src: ReadableStream<Uint8Array>, call: CallHandle): ReadableStream<Uint8Array> {
+function passThrough(src: ReadableStream<Uint8Array>, call: CallHandle, aborted: (err: unknown) => boolean): ReadableStream<Uint8Array> {
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   let over = false;
   const last = (f: () => void) => {
@@ -274,7 +297,7 @@ function passThrough(src: ReadableStream<Uint8Array>, call: CallHandle): Readabl
         try {
           next = await reader.read();
         } catch (err) {
-          last(() => call.failed("body"));
+          last(() => call.failed("body", aborted(err)));
           throw err;
         }
         if (next.done) {

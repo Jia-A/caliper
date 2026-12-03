@@ -101,9 +101,12 @@ function watchResponse(run: CaliperRun, res: ServerResponse) {
 
   res.once("close", () => {
     try {
+      // Closed before everything was written out: the client left (Stop, tab closed).
+      const gone = !res.writableFinished;
+      if (gone) run.clientGone("response closed before it finished (node:http)");
       // autoMarks: one final save, with the calls that finished after the first one.
       if (saved) {
-        if (run.tracksCalls) void run.save();
+        if (run.tracksCalls || gone) void run.save();
         return;
       }
       saved = true;

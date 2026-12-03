@@ -5,7 +5,7 @@ import { isValidMarkName, isValidRole, isValidSource, type CallRecord, type Prom
 // to tell code is running on Workers (global_navigator flag, on by default
 // since compatibility date 2022-03-21):
 // https://developers.cloudflare.com/workers/runtime-apis/web-standards/
-const isWorkers = () =>
+export const isWorkers = () =>
   (globalThis as { navigator?: { userAgent?: string } }).navigator?.userAgent === "Cloudflare-Workers";
 
 // A chunk with no bytes (an empty write to flush headers) isn't the first chunk.
@@ -63,6 +63,11 @@ export class CaliperRun {
   #autoNames = new Set<string>(); // marks autoMarks set
   #als: AsyncLocalStorageLike | null = null;
   #sink: CallSink | null = null;
+  #clientGone: number | null = null;
+  #goneVia: string | null = null;
+  #unconfirmedLine: string | null = null; // shown in the record unless clientGone is recorded
+  #returned = false; // fetch adapter: finish() handed the response to the runtime
+  #streamOver = false; // the body passed through watchFirstChunk ended
 
   constructor(id: string, store: TimingStore, { start = Date.now(), defer = () => {}, autoMarks }: RunOptions = {}) {
     this.id = id;
@@ -127,6 +132,7 @@ export class CaliperRun {
     this.#autoMark(`call${n}Start`, call.start);
     const bodyDone = (t: number) => {
       this.#autoMark(`call${n}BodyEnd`, t);
+      this.#afterGone(call, t);
       this.#callChanged();
     };
     return {
@@ -158,12 +164,59 @@ export class CaliperRun {
         call.cancelled = at();
         bodyDone(call.cancelled);
       },
-      failed: (stage: "request" | "body") => {
-        call.error = stage === "request" ? "request failed" : "body failed";
+      failed: (stage: "request" | "body", aborted: boolean) => {
+        call.error = aborted ? "aborted" : stage === "request" ? "request failed" : "body failed";
         call.errorAt = at();
+        this.#afterGone(call, call.errorAt);
         this.#callChanged();
       },
     };
+  }
+
+  // The client left before the response finished, as the adapter detected it (goneVia says how).
+  // The first one counts. AI calls whose body is still open note the bytes read so far.
+  clientGone(via: string) {
+    try {
+      if (this.#clientGone !== null) return;
+      this.#clientGone = Date.now() - this.#start;
+      this.#goneVia = via;
+      for (const call of this.#calls ?? []) {
+        const open = call.bodyTracked && call.end === undefined && call.cancelled === undefined && call.error === undefined;
+        if (open) call.bytesAtGone = call.bytes ?? 0;
+      }
+      this.#callChanged();
+    } catch (err) {
+      logFailure(err);
+    }
+  }
+
+  // The fetch adapter's request.signal fired. Counted only when the response wasn't finished:
+  // before finish() returned it, or while a watched stream was still open. After an unwatched body
+  // was returned, Caliper can't see when it finished (some runtimes abort after every normal
+  // finish), so it isn't counted and the record says so.
+  requestAborted() {
+    if (!this.#returned || (this.#watchingStream && !this.#streamOver)) this.clientGone("request.signal abort");
+    else if (!this.#watchingStream) {
+      this.#problem("request.signal aborted after the response was returned; not counted (Caliper can't see when that body finished)");
+      this.#callChanged(); // the record may already be saved
+    }
+  }
+
+  // Adapter notes, not for apps.
+  responseReturned() {
+    this.#returned = true;
+  }
+  noDisconnectDetection() {
+    this.#problem("can't detect client disconnect on this runtime");
+  }
+  disconnectUnconfirmed(line: string) {
+    this.#unconfirmedLine = line;
+  }
+
+  #afterGone(call: CallRecord, t: number) {
+    if (call.bytesAtGone === undefined || this.#clientGone === null) return;
+    call.bytesAfterGone = (call.bytes ?? 0) - call.bytesAtGone;
+    call.endAfterGoneMs = t - this.#clientGone;
   }
 
   // A mark the app already set keeps the app's value.
@@ -373,6 +426,7 @@ export class CaliperRun {
           controller.enqueue(chunk);
         },
         flush: () => {
+          this.#streamOver = true;
           // autoMarks: one final save, with the calls that finished while the reply streamed.
           if (!seen || this.tracksCalls) void this.save();
         },
@@ -385,12 +439,15 @@ export class CaliperRun {
   save(): Promise<void> {
     let saved: Promise<void>;
     try {
+      const problems = [...this.#problems];
+      if (this.#unconfirmedLine && this.#clientGone === null && problems.length < MAX_PROBLEMS) problems.push(this.#unconfirmedLine);
       const record: TimingRecord = {
         id: this.id,
         ...(isWorkers() && { runtime: "workers" as const }),
         status: this.status,
         marks: { ...this.#marks },
-        ...(this.#problems.length && { problems: [...this.#problems] }),
+        ...(this.#clientGone !== null && { clientGone: this.#clientGone, goneVia: this.#goneVia! }),
+        ...(problems.length && { problems }),
         ...(this.#calls?.length && { calls: this.#calls.map((c) => ({ ...c })) }),
         ...(this.#prompt && { prompt: { messages: this.#prompt.map((m) => ({ ...m, ...(m.parts && { parts: m.parts.map((p) => ({ ...p })) }) })) } }),
       };

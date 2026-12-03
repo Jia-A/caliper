@@ -20,6 +20,11 @@ export type TimingRecord = {
   // Every outgoing fetch() the request made inside run.track(), in call order, with autoMarks on;
   // absent when there were none. Never headers, bodies, cookies or query strings.
   calls?: CallRecord[];
+  // The client left before the response finished: when the server noticed (ms since the request
+  // reached the route), and how it was detected. Absent when it didn't, or couldn't be detected
+  // (problems then says so).
+  clientGone?: number;
+  goneVia?: string;
 };
 
 // One outgoing fetch() call (autoMarks). Times are ms since the request reached the route, like
@@ -30,7 +35,10 @@ export type TimingRecord = {
 // status: the response status. bodyTracked: whether the body was observed (AI calls only); when
 // false, end, bytes and cancelled are never known. bytes: what the app has read so far, after
 // decompression. end: the body finished. cancelled: the app cancelled the body before it finished.
-// error / errorAt: the request (before headers) or the body failed, and when.
+// error / errorAt: the request (before headers) or the body failed, and when; "aborted" when the
+// error was an AbortError. bytesAtGone: an AI call whose body was still open when the client left:
+// bytes the app had read then. bytesAfterGone / endAfterGoneMs: once that body finished, was
+// cancelled or failed: the bytes read after the client left, and how long after it the body stopped.
 export type CallRecord = {
   n: number;
   method: string;
@@ -44,8 +52,11 @@ export type CallRecord = {
   bytes?: number;
   end?: number;
   cancelled?: number;
-  error?: "request failed" | "body failed";
+  error?: "request failed" | "body failed" | "aborted";
   errorAt?: number;
+  bytesAtGone?: number;
+  bytesAfterGone?: number;
+  endAfterGoneMs?: number;
 };
 
 // role: a lowercase name, or "?" when the app's wasn't one. bytes: the content's UTF-8 length,
