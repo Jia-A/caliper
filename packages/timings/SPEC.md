@@ -72,6 +72,7 @@ A mark is a name and the number of milliseconds since the server's route receive
 | `marks` | name → ms, as above; may be empty |
 | `runtime` | optional, see below |
 | `prompt` | optional, added in caliper-timings 0.2.0: the sizes of the prompt's messages, see [Prompt sizes](#prompt-sizes). Leave it out when the app didn't report a prompt. |
+| `calls` | optional, added with autoMarks: the outgoing `fetch()` calls the request made, see [Calls](#calls). Leave it out when there were none or autoMarks is off. |
 | `problems` | optional: a list of strings, in words, saying what the implementation skipped or couldn't do for this request. The reference writes `mark name "db-start" rejected — use a letter, then up to 63 letters, digits or _ (e.g. dbStart)`, keeps each one once and at most 20, then adds one line saying more were dropped. Leave the field out when there's nothing to report. Caliper prints each one as given, with control characters escaped and anything past 200 characters cut. A `problems` that isn't a list of strings makes Caliper reject the record. |
 
 **When it's saved:** for a streamed response, at the first chunk with bytes, so marks made after that aren't in the record. For any other response, when it finishes or the connection closes.
@@ -92,6 +93,31 @@ Records should expire. The reference keeps them for 10 minutes after the last wr
 - When the app passes something that isn't a list, there's no `prompt`, and `problems` says so.
 
 Older readers ignore the field, and a record without it is still valid: v1 is unchanged for servers that don't report a prompt.
+
+### Calls
+
+With autoMarks on (an option of the reference implementation), the server times every outgoing `fetch()` the marked request makes, with no marks from the app. `calls` lists them in the order they started:
+
+```json
+{ "n": 1, "method": "POST", "host": "api.openai.com", "path": "/v1/chat/completions", "ai": true,
+  "start": 8, "headers": 60, "status": 200, "bodyTracked": true, "bytes": 1429, "end": 433 }
+```
+
+- **Times** are ms since the request reached the route, like marks. `start`: the call was made. `headers`: its response headers arrived. `end`: its body finished. `cancelled`: the app cancelled the body before it finished. `error` (`"request failed"` before headers, `"body failed"` after) with `errorAt`. A time is absent when the call never got that far or it wasn't observed. Never estimated.
+- **`host`** is the name and port; **`path`** has no query string or fragment, and a segment that looks like a secret is `:redacted`. The reference redacts a segment with a known key prefix (`sk-`, `ghp_`, `xoxb-`, `AIza`, `bot<id>:`, …), or with a `:`-separated piece that is a JWT, 20+ characters mixing lower case, upper case and digits, or 32+ hex digits. User names and passwords in the URL, headers, bodies and cookies are never recorded.
+- **`ai`** is a label from the host: `true` when it's on the built-in list (`api.openai.com`, `api.anthropic.com`, `generativelanguage.googleapis.com`, `openrouter.ai`, `api.groq.com`, `api.mistral.ai`, `api.together.xyz`) or one the app added. It's a hint, not proof that the call went to a model.
+- **The body** is observed only for `ai` calls (`bodyTracked: true`): `bytes` is what the app has read so far, after decompression, and `end` or `cancelled` says how it stopped. Bytes reach the app as they arrive; the server reads nothing the app hasn't asked for. For other calls, and when an AI call's response couldn't be wrapped (then `problems` says so), `bodyTracked` is `false` and `bytes`, `end` and `cancelled` are absent.
+- **Marks:** each call also sets `call<n>Start` and `call<n>End` (sent → headers: the span `call<n>`), and, when its body is tracked, `call<n>BodyStart` and `call<n>BodyEnd` (headers → finished or cancelled: the span `call<n>Body`). Readers that don't know `calls` show these as ordinary spans. A name the app already marked keeps the app's value, and `problems` says so.
+- At most 100 calls per request; `problems` then says the rest weren't recorded.
+- **Saving:** a record already saved (at the first chunk of a streamed reply) is saved again when a call changes, at most every 250 ms, and once more when the response ends.
+- **Never the app's calls to its own store:** the reference's Upstash store calls bypass autoMarks.
+
+#### Known limits
+
+- **Redaction misses a lower-case-only token under 32 characters**, such as a 25-character lower-case API key: it can't be told apart from an id like a cuid, so it's kept. Redacting it would also hide every cuid.
+- Only `fetch()` calls are recorded: not `pg`, Prisma, `node:http` or raw sockets.
+- Without AsyncLocalStorage nothing is recorded, and `problems` says so.
+- Not yet tested: Cloudflare Workers (`nodejs_compat`), and Next.js patching `fetch` after the reference has. Next.js patching first was tested once.
 
 ### `runtime`
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`autoMarks: true`: every outgoing `fetch()` a marked request makes, timed with no manual marks.** Off by default; with no `CALIPER_TOKEN` nothing changes, and `globalThis.fetch` is patched (once) only when the first request passes the token check. Each call is recorded under the record's new `calls` field (method, host, path without query string, `ai` label, start, headers received, status; for likely AI providers also the body's bytes, end and cancel), and as `call<n>Start`/`call<n>End` (+ `call<n>BodyStart`/`call<n>BodyEnd`) marks, which the current report shows as spans. Calls belong to the run whose new `run.track(fn)` they start inside (AsyncLocalStorage): apps that call `start()` wrap the route's work in `run.track()`. Node adapter: `createTimings({ ..., autoMarks: true, aiHosts })`. Fetch adapter: `start(request, { ..., autoMarks: true, aiHosts, asyncLocalStorage })`, which defaults to `globalThis.AsyncLocalStorage`. `uninstallAutoMarks()` puts the original fetch back. SPEC v1: optional `calls` field (see "Calls").
+  - The app gets the same `Response` object or the same error the real fetch gave. An AI call's body is read only as the app reads it (tested: a chunk the server sent but the app hasn't read isn't counted); `clone()`, `bodyUsed` and BYOB readers answer as untracked. A response that can't be wrapped is returned untouched with `bodyTracked: false`. Anything Caliper's part throws leaves the call as if Caliper weren't installed. The Upstash store's own calls bypass it.
+  - Tested with `npm test` (`test/automarks.test.ts`, local servers only), and once on Next.js 16.5.0 (`next start`, Node runtime) with the AI SDK 5.0.295's `streamText` and `@ai-sdk/openai` 2.0.145 against a mock OpenAI-compatible server: the provider call was recorded inside the request, with `bytes` equal to the 1429 bytes the mock sent, and its body end, which came after `firstChunk`, saved. Next's own fetch patch was in place; Caliper's wraps it. With no `asyncLocalStorage` passed, Next's `globalThis.AsyncLocalStorage` was used.
+- **Known limits:** only `fetch()` (not `pg`, Prisma, `node:http`, raw sockets). Without AsyncLocalStorage nothing is recorded and `problems` says so (Workers: needs the `nodejs_als` or `nodejs_compat` flag; not yet run on Workers). A call started inside `track()` belongs to that run, including from timers it set. A call started outside `track()` (e.g. from a stream callback that runs outside it) isn't recorded. Only AI calls' bodies are tracked. `bytes` are after decompression, not bytes on the wire. If something replaces `globalThis.fetch` after Caliper, `uninstallAutoMarks()` leaves it in place and returns `false`. More saves per marked request (every ≤250 ms while calls change).
+- **Planned, not built:** a `withTimings(handler)` wrapper that calls `start()` and `run.track()` for the app, so turning on autoMarks needs no change to the route.
+
 ## 0.6.3 — unreleased
 
 No code changes.
