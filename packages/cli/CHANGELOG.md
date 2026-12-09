@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 — 2026-12-09
 
 ### Changed
 
@@ -32,7 +32,7 @@
   - Tested with `npm run test:shape`: the rule and its wording on measured timings (`test/shape.test.ts`), and the built CLI against local fixtures for stream, JSON, SSE sent in one write, `--shape`, and a bad `--shape` value (`test/shape.test.mjs`).
 - **Known limits:** not yet run on a real app. A burst with no pause gave 16–17 data events in a plain page but 1 through the CLI's page, and a 2 MB JSON reply sent in one write gave 1 to 6 data events within ~3 ms on this machine. So a large or very fast reply can be all at once or Inconclusive from one run to the next; the cause of the difference hasn't been measured. A stream with one long stall (a slow first token after an opening event) counts as a stream: the rule looks at pauses, not at how much arrived when. Nothing else uses the shape yet.
 
-## 0.6.3 — unreleased
+## 0.6.3 — 2026-11-30
 
 ### Changed
 

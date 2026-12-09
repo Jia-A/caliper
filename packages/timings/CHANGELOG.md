@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 — 2026-12-09
 
 ### Added
 
@@ -16,7 +16,7 @@
 - **Known limits:** only `fetch()` (not `pg`, Prisma, `node:http`, raw sockets). Without AsyncLocalStorage nothing is recorded and `problems` says so (Workers: needs the `nodejs_als` or `nodejs_compat` flag; run locally with `wrangler dev` and `nodejs_als` only). Platform bindings aren't `fetch()` calls, so they aren't recorded yet (e.g. Workers AI's `env.AI.run()`, checked: it never passes through `globalThis.fetch`; service bindings, D1, KV), and `run.mark()` can't label a call as the AI call. A call started inside `track()` belongs to that run, including from timers it set. A call started outside `track()` (e.g. from a stream callback that runs outside it) isn't recorded. Only AI calls' bodies are tracked. `bytes` are after decompression, not bytes on the wire. If something replaces `globalThis.fetch` after Caliper, `uninstallAutoMarks()` leaves it in place and returns `false`. More saves per marked request (every ≤250 ms while calls change).
 - **Planned, not built:** a `withTimings(handler)` wrapper that calls `start()` and `run.track()` for the app, so turning on autoMarks needs no change to the route.
 
-## 0.6.3 — unreleased
+## 0.6.3 — 2026-11-30
 
 No code changes.
 
