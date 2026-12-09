@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- **Server spans are clipped at first bytes** in everything about the time to first bytes: "Where to look — server", the verdict, the shares, and the server timeline. Work after first bytes counts 0 there, so a share can't go over 100%. A span cut this way reads `… (up to first bytes)`; the "Inside the server" table still shows its full length. Found on a real run: autoMarks' `call1Body` (the AI call's streamed body, mostly after first bytes) was ranked first at 174% of the time to first bytes. Tested with `npm run test:hints`.
+
 ### Added
 
 - **Pre-Flight Time: from the click (or send) to the moment the AI call starts.** Shown on every audit as a `pre-flight` block, a summary line and a report section (Measured → Things to check → Fix → Read more → re-test). It's the browser's part (click → AI request sent) plus the server's part (request arrived → the first `ai: true` call started, from the marked visits' records), both measured; the network between them can't be split, so it's shown beside it ("plus up to R ms on the network (both ways, not split)"), never added in. Not the CORS preflight.
