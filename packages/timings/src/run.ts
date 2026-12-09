@@ -65,6 +65,7 @@ export class CaliperRun {
   #sink: CallSink | null = null;
   #clientGone: number | null = null;
   #goneVia: string | null = null;
+  #goneSignals: { requestSignal?: number; responseCancelled?: number } = {};
   #unconfirmedLine: string | null = null; // shown in the record unless clientGone is recorded
   #returned = false; // fetch adapter: finish() handed the response to the runtime
   #streamOver = false; // the body passed through watchFirstChunk ended
@@ -197,10 +198,16 @@ export class CaliperRun {
 
   // The client left before the response finished, as the adapter detected it (goneVia says how).
   // The first one counts. AI calls whose body is still open note the bytes read so far.
-  clientGone(via: string) {
+  // signal: the fetch adapter's signal this came from, whose own time is kept in goneSignals.
+  clientGone(via: string, signal?: "requestSignal" | "responseCancelled") {
     try {
+      const t = Date.now() - this.#start;
+      if (signal && this.#goneSignals[signal] === undefined) {
+        this.#goneSignals[signal] = t;
+        if (this.#clientGone !== null) this.#callChanged();
+      }
       if (this.#clientGone !== null) return;
-      this.#clientGone = Date.now() - this.#start;
+      this.#clientGone = t;
       this.#goneVia = via;
       for (const call of this.#calls ?? []) {
         const open = call.bodyTracked && call.end === undefined && call.cancelled === undefined && call.error === undefined;
@@ -220,7 +227,7 @@ export class CaliperRun {
   // was returned, Caliper can't see when it finished (some runtimes abort after every normal
   // finish), so it isn't counted and the record says so.
   requestAborted() {
-    if (!this.#returned || (this.#watchingStream && !this.#streamOver)) this.clientGone("request.signal abort");
+    if (!this.#returned || (this.#watchingStream && !this.#streamOver)) this.clientGone("request.signal abort", "requestSignal");
     else if (!this.#watchingStream) {
       this.#problem("request.signal aborted after the response was returned; not counted (Caliper can't see when that body finished)");
       this.#callChanged(); // the record may already be saved
@@ -435,27 +442,45 @@ export class CaliperRun {
     this.#problems.push(this.#problems.length < MAX_PROBLEMS ? text : `more problems not recorded (only the first ${MAX_PROBLEMS} are kept)`);
   }
 
-  // Passes every chunk through unchanged (same bytes, same chunk boundaries);
-  // it only notes when the first one with bytes arrives, then saves the record.
+  // Passes every chunk through unchanged (same bytes, same chunk boundaries), reading the source
+  // only when the runtime reads (no read-ahead); it notes when the first chunk with bytes arrives,
+  // then saves the record. The runtime cancelling it before it ended is the client leaving
+  // ("response cancelled"): noted first, then the cancel goes on to the source (on Workers that
+  // source is often the model's own body, so its open call gets bytesAtGone before it's cancelled).
   watchFirstChunk<T>(stream: ReadableStream<T>): ReadableStream<T> {
     this.#watchingStream = true;
     let seen = false;
-    return stream.pipeThrough(
-      new TransformStream<T, T>({
-        transform: (chunk, controller) => {
-          if (!seen && hasBytes(chunk)) {
+    const reader = stream.getReader();
+    return new ReadableStream<T>(
+      {
+        pull: async (controller) => {
+          let next: Awaited<ReturnType<typeof reader.read>>;
+          try {
+            next = await reader.read();
+          } catch (err) {
+            controller.error(err);
+            return;
+          }
+          if (next.done) {
+            this.#streamOver = true;
+            // autoMarks: one final save, with the calls that finished while the reply streamed.
+            if (!seen || this.tracksCalls) void this.save();
+            controller.close();
+            return;
+          }
+          if (!seen && hasBytes(next.value)) {
             seen = true;
             this.mark("firstChunk");
             void this.save();
           }
-          controller.enqueue(chunk);
+          controller.enqueue(next.value);
         },
-        flush: () => {
-          this.#streamOver = true;
-          // autoMarks: one final save, with the calls that finished while the reply streamed.
-          if (!seen || this.tracksCalls) void this.save();
+        cancel: (reason) => {
+          if (!this.#streamOver) this.clientGone("response cancelled", "responseCancelled");
+          return reader.cancel(reason);
         },
-      })
+      },
+      { highWaterMark: 0 },
     );
   }
 
@@ -472,6 +497,7 @@ export class CaliperRun {
         status: this.status,
         marks: { ...this.#marks },
         ...(this.#clientGone !== null && { clientGone: this.#clientGone, goneVia: this.#goneVia! }),
+        ...(this.#clientGone !== null && Object.keys(this.#goneSignals).length && { goneSignals: { ...this.#goneSignals } }),
         ...(problems.length && { problems }),
         ...(this.#calls?.length && { calls: this.#calls.map((c) => ({ ...c })) }),
         ...(this.#prompt && { prompt: { messages: this.#prompt.map((m) => ({ ...m, ...(m.parts && { parts: m.parts.map((p) => ({ ...p })) }) })) } }),

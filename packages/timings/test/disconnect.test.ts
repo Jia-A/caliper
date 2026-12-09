@@ -353,3 +353,72 @@ test("an AI call stopped by its own signal is 'aborted' even when the abort reas
   await Promise.all(deferred);
   assert.equal((await store.get("customreason"))!.calls![0]!.error, "aborted");
 });
+
+// A fetch-adapter route with autoMarks that pipes its AI call's body through watchFirstChunk, as a
+// Worker does. The test plays the runtime: it reads the response and cancels it when the client
+// leaves, and fires request.signal itself, in the order a runtime does.
+async function pipedRoute(id: string) {
+  const up = await upstream();
+  const store = new MemoryStore();
+  const deferred: Promise<void>[] = [];
+  const controller = new AbortController();
+  const run = (await start(new Request("https://app.example/g", { method: "POST", headers: STAMP(id), signal: controller.signal }), {
+    token: TOKEN,
+    store,
+    defer: (p) => void deferred.push(p),
+    autoMarks: true,
+    aiHosts: ["localhost"],
+    asyncLocalStorage: AsyncLocalStorage,
+    requestSignal: true,
+  }))!;
+  const ai = await run.track(() => fetch(up.ai));
+  const response = finish(run, new Response(run.watchFirstChunk(ai.body!)));
+  const reader = response.body!.getReader();
+  await reader.read(); // "one" reached the client
+  const record = async (): Promise<TimingRecord> => {
+    await sleep(400);
+    await Promise.all(deferred);
+    return (await store.get(id))!;
+  };
+  return { up, controller, reader, record };
+}
+
+test("fetch: the runtime cancelling a watched response is the client leaving (response cancelled), noted before the AI body is cancelled", async () => {
+  // Cloudflare Workers' order (wrangler dev 4.172.1): the response is cancelled, request.signal fires 0-5 ms later.
+  const { controller, reader, record } = await pipedRoute("respcancel");
+  await reader.cancel();
+  await sleep(5);
+  controller.abort();
+  const r = await record();
+  assert.equal(r.goneVia, "response cancelled");
+  assert.equal(r.clientGone, r.goneSignals!.responseCancelled);
+  assert.equal(typeof r.goneSignals!.requestSignal, "number");
+  assert.ok(r.goneSignals!.requestSignal! >= r.goneSignals!.responseCancelled!, JSON.stringify(r.goneSignals));
+  const c = r.calls![0]!;
+  assert.equal(c.bytesAtGone, 3, "the AI body was still open when the client left");
+  assert.equal(typeof c.cancelled, "number");
+  assert.equal(c.bytesAfterGone, 0);
+  assert.equal(c.endAfterGoneMs, c.cancelled! - r.clientGone!);
+});
+
+test("fetch: request.signal first, then the response cancelled: clientGone is the earliest, both kept", async () => {
+  const { controller, reader, record } = await pipedRoute("signalfirst");
+  controller.abort();
+  await sleep(5);
+  await reader.cancel();
+  const r = await record();
+  assert.equal(r.goneVia, "request.signal abort");
+  assert.equal(r.clientGone, r.goneSignals!.requestSignal);
+  assert.ok(r.goneSignals!.responseCancelled! >= r.goneSignals!.requestSignal!, JSON.stringify(r.goneSignals));
+  assert.equal(r.calls![0]!.bytesAtGone, 3);
+});
+
+test("fetch: a watched response read to its end records no clientGone and no goneSignals", async () => {
+  const { up, reader, record } = await pipedRoute("readtoend");
+  up.release();
+  up.release();
+  while (!(await reader.read()).done);
+  const r = await record();
+  assert.equal(r.clientGone, undefined);
+  assert.equal(r.goneSignals, undefined);
+});

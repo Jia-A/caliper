@@ -23,8 +23,12 @@ export type TimingRecord = {
   // The client left before the response finished: when the server noticed (ms since the request
   // reached the route), and how it was detected. Absent when it didn't, or couldn't be detected
   // (problems then says so).
+  // clientGone is the earliest of the fetch adapter's signals; goneSignals keeps each one's time
+  // (requestSignal: request.signal fired; responseCancelled: the runtime cancelled the response
+  // body passed through watchFirstChunk). Absent with the node:http adapter.
   clientGone?: number;
   goneVia?: string;
+  goneSignals?: { requestSignal?: number; responseCancelled?: number };
 };
 
 // One outgoing fetch() call (autoMarks). Times are ms since the request reached the route, like

@@ -73,7 +73,7 @@ A mark is a name and the number of milliseconds since the server's route receive
 | `runtime` | optional, see below |
 | `prompt` | optional, added in caliper-timings 0.2.0: the sizes of the prompt's messages, see [Prompt sizes](#prompt-sizes). Leave it out when the app didn't report a prompt. |
 | `calls` | optional, added with autoMarks: the outgoing `fetch()` calls the request made, see [Calls](#calls). Leave it out when there were none or autoMarks is off. |
-| `clientGone`, `goneVia` | optional: the client left before the response finished, see [Client disconnect](#client-disconnect). Leave both out when it didn't, or when it couldn't be detected. |
+| `clientGone`, `goneVia`, `goneSignals` | optional: the client left before the response finished, see [Client disconnect](#client-disconnect). Leave them out when it didn't, or when it couldn't be detected. |
 | `problems` | optional: a list of strings, in words, saying what the implementation skipped or couldn't do for this request. The reference writes `mark name "db-start" rejected — use a letter, then up to 63 letters, digits or _ (e.g. dbStart)`, keeps each one once and at most 20, then adds one line saying more were dropped. Leave the field out when there's nothing to report. Caliper prints each one as given, with control characters escaped and anything past 200 characters cut. A `problems` that isn't a list of strings makes Caliper reject the record. |
 
 **When it's saved:** for a streamed response, at the first chunk with bytes, so marks made after that aren't in the record. For any other response, when it finishes or the connection closes.
@@ -128,6 +128,9 @@ With autoMarks on (an option of the reference implementation), the server times 
 
 - `"response closed before it finished (node:http)"`: the response closed before everything was written out.
 - `"request.signal abort"`: the incoming request's signal fired. It counts only before the response was returned, or while a reply passed through `watchFirstChunk` was still streaming. After any other body has been returned, the server can't see when that body finished (some runtimes abort the signal after every normal finish), so it isn't counted and `problems` says so.
+- `"response cancelled"`: the runtime cancelled a reply passed through `watchFirstChunk` before it ended. It's noted before the cancel goes on to the reply's source, so when that source is an AI call's body (piped straight through), the call is still open at `clientGone`. On Cloudflare Workers (`wrangler dev` 4.172.1) this came 0–5 ms before `request.signal` fired, in 8 of 8 Stop or leave runs.
+
+With the fetch adapter, `clientGone` is the earliest of the two, `goneVia` names that one, and `goneSignals` keeps each one's own time: `{ "requestSignal": 1536, "responseCancelled": 1531 }` (either may be absent).
 
 It's when the server *noticed*, which can be after the client left. A request whose runtime has no `request.signal` gets no `clientGone`, and `problems` says `can't detect client disconnect on this runtime`. On Cloudflare Workers the signal only fires with a compatibility date of 2026-11-17 or later, or the `enable_request_signal` flag, which code can't check from inside: a Workers record with no `clientGone` says it wasn't confirmed, unless the app passes `requestSignal: true` to confirm the flag is on.
 
