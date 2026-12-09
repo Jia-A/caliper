@@ -1,0 +1,12 @@
+{
+  "name": "caliper-fixture-workers-gemini",
+  "main": "src/index.js",
+  // 2026-11-17 or later: request.signal fires when the client disconnects.
+  "compatibility_date": "2026-11-17",
+  // AsyncLocalStorage for caliper-timings' autoMarks.
+  "compatibility_flags": ["nodejs_als"],
+  "durable_objects": {
+    "bindings": [{ "name": "CALIPER_TIMINGS_DO", "class_name": "CaliperTimingsDO" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CaliperTimingsDO"] }]
+}

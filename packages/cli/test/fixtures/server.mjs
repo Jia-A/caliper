@@ -58,6 +58,10 @@
 //   /failed/stream           503, {"error":"This model is currently experiencing high demand"} (POST)
 // For picking what to type into and click (A1, A2, textarea send): /compose (compose-page.html)
 // For the Gemini example chat app's DOM sequence: /gemini (gemini-page.html), /gemini/stream (plain text)
+// For the answer-shape fingerprint: /shape?kind=… (shape-page.html) and /shape/reply?kind=… (POST):
+//   stream    SSE, SHAPE_TOKENS tokens SHAPE_TOKEN_MS apart
+//   json      application/json, the whole answer in one write after 300 ms
+//   buffered  text/event-stream, but every event in one write after 300 ms
 // For a page that renders no frames (requestAnimationFrame never calls back): /norender
 // Run on its own with `node test/fixtures/server.mjs [port]`, or import startFixtureServer().
 
@@ -78,6 +82,31 @@ const FAILED_PAGE = readFileSync(new URL("./failed-page.html", import.meta.url),
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
 const NORENDER_PAGE = readFileSync(new URL("./norender-page.html", import.meta.url), "utf8");
 const COMPOSE_PAGE = readFileSync(new URL("./compose-page.html", import.meta.url), "utf8");
+const SHAPE_PAGE = readFileSync(new URL("./shape-page.html", import.meta.url), "utf8");
+export const SHAPE_TOKENS = 20;
+export const SHAPE_TOKEN_MS = 60;
+
+async function shapeReply(res, kind) {
+  const tokens = Array.from({ length: SHAPE_TOKENS }, (_, i) => `word${i} `);
+  const event = (t) => `data: ${JSON.stringify({ t })}\n\n`;
+  const noStore = { "cache-control": "no-store" };
+  if (kind === "json") {
+    await sleep(300);
+    res.writeHead(200, { ...noStore, "content-type": "application/json" }).end(JSON.stringify({ answer: tokens.join("") }));
+    return;
+  }
+  if (kind === "buffered") {
+    await sleep(300);
+    res.writeHead(200, { ...noStore, "content-type": "text/event-stream" }).end(tokens.map(event).join(""));
+    return;
+  }
+  res.writeHead(200, { ...noStore, "content-type": "text/event-stream" });
+  for (const t of tokens) {
+    await sleep(SHAPE_TOKEN_MS);
+    res.write(event(t));
+  }
+  res.end();
+}
 const GEMINI_PAGE = readFileSync(new URL("./gemini-page.html", import.meta.url), "utf8");
 const BUTTONS_PAGE = readFileSync(new URL("./buttons-page.html", import.meta.url), "utf8");
 
@@ -330,6 +359,16 @@ export function startFixtureServer(port = 0, { caliperToken = null, caliperStatu
     }
     if (path.startsWith("/__caliper/timings/") && req.method === "GET") {
       caliperRoute(req, res, url, caliper);
+      return;
+    }
+    if (path === "/shape") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      res.end(SHAPE_PAGE);
+      return;
+    }
+    if (path === "/shape/reply" && req.method === "POST") {
+      req.resume();
+      void shapeReply(res, url.searchParams.get("kind"));
       return;
     }
     if (PAGES[path]) {

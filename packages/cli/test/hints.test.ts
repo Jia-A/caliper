@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { browserBar, browserHints, coldGaps, coldOpposite, formatHints, serverBar, serverHints, STREAMS_MIN_MS, streamingVerdict, verdictLines, type Bar, type HintList } from "../src/hints.ts";
 import { adviceItems, formatAdvice, STREAMS_MIN_MS as ADVICE_STREAMS_MIN_MS } from "../src/advice.ts";
 import { renderReport, serverTop, type ReportInput } from "../src/report.ts";
+import { describeShape } from "../src/shape.ts";
 import { formatServerBlock, parseServerRecord, serverBlock, type ServerRecord } from "../src/serverblock.ts";
 import type { Segment, SegmentKey } from "../src/types.ts";
 
@@ -186,7 +187,7 @@ function input(hints: HintList | null, server: ReportInput["server"], serverList
     url: "http://127.0.0.1/x", measure: { name: "^go$" }, chat: null, output: "#out", steps: [], startedAt: new Date(0),
     summary: { cold: 500, coldUnidentified: false, median: 500, worst: 500, warm: 1, warmFailed: 0, warmUnidentified: 0 },
     runs: [], failed: [], unidentified: [], requestFailed: [], stop: null, double: null, canary: null, csp: null,
-    streaming: { status: "unknown", verdict: "Inconclusive", checks: [], notes: [] }, checks: [], server, advice: [],
+    streaming: { status: "unknown", verdict: "Inconclusive", checks: [], notes: [] }, checks: [], server, advice: [], fingerprint: describeShape([], undefined), ghost: null, preflight: null,
     hints: { browser: hints, server: serverList },
     ...extra,
   };
@@ -284,7 +285,7 @@ test("Quill's Nov 13 record: postgres ended at the model call, so the full hint 
 
 test("a span still running when the model call was sent gets no before-the-model line", () => {
   const list = serverHints(block({ marks: { logStart: 0, logEnd: 900, modelCallSent: 300, firstChunk: 700 } }));
-  assert.equal(list.hints[0]!.label, "log");
+  assert.equal(list.hints[0]!.label, "log (up to first bytes)"); // 0-900 ms, first bytes at 700
   assert.ok(!formatHints(list).includes("before the model call"), formatHints(list));
 });
 
@@ -736,4 +737,26 @@ test("server bar, AI SDK case: the axis runs to the model's first chunk when it 
   assert.ok(span.start + span.ms <= bar.total, "the span fits inside the axis");
   // Without modelFirstChunk, unchanged: the axis is first bytes sent.
   assert.equal(serverBar(block({ marks: { modelCallSent: 0, firstChunk: 460 } }))!.title, "Marked visit 1, the one visit: 460 ms from arrival to server: first bytes sent");
+});
+
+test("spans are clipped at first bytes: work after them counts 0, so a share never exceeds 100%", () => {
+  // As recorded on Workers with autoMarks: the AI call's body (headers → end) runs on long after first bytes.
+  const calls = [{ n: 1, method: "POST", host: "generativelanguage.googleapis.com", path: "/v1beta/models/m:streamGenerateContent", ai: true, start: 1, headers: 685, status: 200, bodyTracked: true, bytes: 7748, end: 1883 }];
+  const records = [0, 1, 2].map(() => ({ marks: { call1Start: 1, call1End: 685, call1BodyStart: 685, call1BodyEnd: 1883, logStart: 0, logEnd: 900, firstChunk: 687 }, calls }));
+  const b = block(...records);
+  const list = serverHints(b);
+  for (const h of list.hints) assert.ok(h.share === null || h.share <= 100, `${h.label}: ${h.share}%`);
+  assert.ok(!list.hints.some((h) => h.label.startsWith("call1Body")), labels(list).join(" | ")); // 2 ms before first bytes
+  const log = list.hints.find((h) => h.label.startsWith("log"))!;
+  assert.equal(log.label, "log (up to first bytes)");
+  assert.equal(log.median, 687);
+  assert.equal(log.share, 100);
+  const call1 = list.hints.find((h) => h.label.startsWith("call1 "))!;
+  assert.equal(call1.median, 684); // ended before first bytes: unchanged, no suffix
+  assert.ok(!call1.label.endsWith("(up to first bytes)"));
+  // The timeline: drawn up to first bytes, flagged by its part before them.
+  const bar = serverBar(b)!;
+  const body = bar.lanes.flat().find((p) => p.label.startsWith("call1Body"))!;
+  assert.deepEqual([body.ms, body.over, body.label.endsWith("(up to first bytes)")], [2, false, true]);
+  assert.ok(bar.lanes.flat().every((p) => p.start + p.ms <= bar.total), JSON.stringify(bar.lanes));
 });

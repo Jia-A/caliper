@@ -1,10 +1,11 @@
-import { isValidMarkName, isValidRole, isValidSource, type PromptMessageSize, type PromptPartSize, type TimingRecord, type TimingStore } from "./protocol.ts";
+import { installAutoMarks, type AsyncLocalStorageClass, type AsyncLocalStorageLike, type BodyHandling, type CallHandle, type CallInfo, type CallSink } from "./autoMarks.ts";
+import { isValidMarkName, isValidRole, isValidSource, type CallRecord, type PromptMessageSize, type PromptPartSize, type TimingRecord, type TimingStore } from "./protocol.ts";
 
 // Cloudflare documents navigator.userAgent === "Cloudflare-Workers" as the way
 // to tell code is running on Workers (global_navigator flag, on by default
 // since compatibility date 2022-03-21):
 // https://developers.cloudflare.com/workers/runtime-apis/web-standards/
-const isWorkers = () =>
+export const isWorkers = () =>
   (globalThis as { navigator?: { userAgent?: string } }).navigator?.userAgent === "Cloudflare-Workers";
 
 // A chunk with no bytes (an empty write to flush headers) isn't the first chunk.
@@ -18,9 +19,15 @@ export type RunOptions = {
   start?: number;
   // Keeps a save alive after the response is sent (Workers: ctx.waitUntil). The save runs either way.
   defer?: (p: Promise<void>) => void;
+  // Time every outgoing fetch() made inside run.track() (SPEC.md, "Calls"). asyncLocalStorage: the
+  // AsyncLocalStorage class (null when the runtime has none: nothing is then recorded, and the
+  // record says why). aiHosts: more hosts to label "likely AI provider".
+  autoMarks?: { asyncLocalStorage: AsyncLocalStorageClass | null; aiHosts?: readonly string[] };
 };
 
 const MAX_PROBLEMS = 20;
+const MAX_CALLS = 100;
+const RESAVE_MS = 250; // autoMarks: a record already saved is saved again at most this often
 const PART_TYPE = /^[a-z][a-z_-]{0,31}$/; // image, file, tool-call, tool_result, …
 const MAX_PROMPT_MESSAGES = 1000;
 const MAX_PARTS_PER_MESSAGE = 50;
@@ -50,12 +57,229 @@ export class CaliperRun {
   #watchingStream = false;
   #saves = 0; // saves started; modelFirstChunk after one saves again
   #lastSave: Promise<void> = Promise.resolve(); // saves run one after another, so the newest lands last
+  #lastSaveAt = 0;
+  #resavePending = false;
+  #calls: CallRecord[] | null = null; // null: autoMarks off
+  #autoNames = new Set<string>(); // marks autoMarks set
+  #als: AsyncLocalStorageLike | null = null;
+  #sink: CallSink | null = null;
+  #clientGone: number | null = null;
+  #goneVia: string | null = null;
+  #goneSignals: { requestSignal?: number; responseCancelled?: number } = {};
+  #unconfirmedLine: string | null = null; // shown in the record unless clientGone is recorded
+  #returned = false; // fetch adapter: finish() handed the response to the runtime
+  #streamOver = false; // the body passed through watchFirstChunk ended
 
-  constructor(id: string, store: TimingStore, { start = Date.now(), defer = () => {} }: RunOptions = {}) {
+  constructor(id: string, store: TimingStore, { start = Date.now(), defer = () => {}, autoMarks }: RunOptions = {}) {
     this.id = id;
     this.#store = store;
     this.#start = start;
     this.#defer = defer;
+    if (autoMarks) this.#startAutoMarks(autoMarks);
+  }
+
+  // Patches fetch (once per process) now that a request has passed the token check. Never throws:
+  // when it can't, the record says so and no call is recorded.
+  #startAutoMarks({ asyncLocalStorage, aiHosts = [] }: NonNullable<RunOptions["autoMarks"]>) {
+    try {
+      if (!asyncLocalStorage) {
+        this.#problem("autoMarks off: AsyncLocalStorage isn't available here (pass asyncLocalStorage, or on Workers enable nodejs_als)");
+        return;
+      }
+      const als = installAutoMarks(asyncLocalStorage);
+      if (!als) {
+        this.#problem("autoMarks off: there's no global fetch to time");
+        return;
+      }
+      this.#als = als;
+      this.#calls = [];
+      this.#sink = { aiHosts, begin: (info) => this.#beginCall(info), problem: (text) => this.#problem(text) };
+    } catch {
+      this.#problem("autoMarks off: fetch couldn't be patched on this runtime");
+    }
+  }
+
+  // Runs fn so that every fetch() it starts (and anything it schedules) is recorded for this run.
+  // Returns what fn returns, and throws what fn throws. Without autoMarks it just calls fn.
+  track<T>(fn: () => T): T {
+    const als = this.#als;
+    const sink = this.#sink;
+    if (!als || !sink) return fn();
+    let called = false;
+    try {
+      return als.run(sink, () => {
+        called = true;
+        return fn();
+      });
+    } catch (err) {
+      if (called) throw err;
+      return fn(); // the context couldn't be entered: fn runs untracked
+    }
+  }
+
+  // Marks callNStart now; the handle fills in the rest. callN is sent → headers received;
+  // callNBody (AI calls whose body is tracked) is headers → body finished or cancelled.
+  #beginCall({ method, host, path, ai }: CallInfo): CallHandle | null {
+    const calls = this.#calls;
+    if (!calls) return null;
+    if (calls.length >= MAX_CALLS) {
+      this.#problem(`autoMarks: calls after the first ${MAX_CALLS} not recorded`);
+      return null;
+    }
+    const n = calls.length + 1;
+    const at = () => Date.now() - this.#start;
+    const call: CallRecord = { n, method, host, path, ai, start: at(), bodyTracked: false };
+    calls.push(call);
+    this.#autoMark(`call${n}Start`, call.start);
+    let tooBig = false;
+    const bodyDone = (t: number) => {
+      this.#autoMark(`call${n}BodyEnd`, t);
+      this.#afterGone(call, t);
+      this.#callChanged();
+    };
+    return {
+      headers: (status: number, body: BodyHandling) => {
+        call.headers = at();
+        call.status = status;
+        this.#autoMark(`call${n}End`, call.headers);
+        if (body === "tracked" || body === "empty") {
+          call.bodyTracked = true;
+          call.bytes = 0;
+          this.#autoMark(`call${n}BodyStart`, call.headers);
+          if (body === "empty") {
+            call.end = call.headers;
+            this.#autoMark(`call${n}BodyEnd`, call.end);
+          }
+        } else if (ai) {
+          this.#problem(`call ${n}: body not tracked (the response couldn't be wrapped)`);
+        }
+        this.#callChanged();
+      },
+      bytes: (count: number) => {
+        call.bytes = (call.bytes ?? 0) + count;
+      },
+      format: (format) => {
+        if (call.format !== undefined) return;
+        call.format = format;
+        if (format === "unknown") delete call.textCharsAfterGone; // bytes only: no count was made
+      },
+      text: (chars: number) => {
+        if (tooBig) return;
+        call.textChars = (call.textChars ?? 0) + chars;
+        if (this.#clientGone !== null) call.textCharsAfterGone = (call.textCharsAfterGone ?? 0) + chars;
+      },
+      usage: (inputTokens, outputTokens) => {
+        if (tooBig) return;
+        call.usage = { ...call.usage, ...(inputTokens !== undefined && { inputTokens }), ...(outputTokens !== undefined && { outputTokens }) };
+      },
+      eventTooBig: () => {
+        tooBig = true;
+        delete call.textChars;
+        delete call.textCharsAfterGone;
+        delete call.usage;
+        this.#problem(`call ${n}: an event over 1 MB; text and usage not counted`);
+      },
+      end: () => {
+        call.end = at();
+        bodyDone(call.end);
+      },
+      cancelled: () => {
+        call.cancelled = at();
+        bodyDone(call.cancelled);
+      },
+      failed: (stage: "request" | "body", aborted: boolean) => {
+        call.error = aborted ? "aborted" : stage === "request" ? "request failed" : "body failed";
+        call.errorAt = at();
+        this.#afterGone(call, call.errorAt);
+        this.#callChanged();
+      },
+    };
+  }
+
+  // The client left before the response finished, as the adapter detected it (goneVia says how).
+  // The first one counts. AI calls whose body is still open note the bytes read so far.
+  // signal: the fetch adapter's signal this came from, whose own time is kept in goneSignals.
+  clientGone(via: string, signal?: "requestSignal" | "responseCancelled") {
+    try {
+      const t = Date.now() - this.#start;
+      if (signal && this.#goneSignals[signal] === undefined) {
+        this.#goneSignals[signal] = t;
+        if (this.#clientGone !== null) this.#callChanged();
+      }
+      if (this.#clientGone !== null) return;
+      this.#clientGone = t;
+      this.#goneVia = via;
+      for (const call of this.#calls ?? []) {
+        const open = call.bodyTracked && call.end === undefined && call.cancelled === undefined && call.error === undefined;
+        if (open) {
+          call.bytesAtGone = call.bytes ?? 0;
+          if (call.bodyTracked && call.format !== "unknown") call.textCharsAfterGone = 0; // an event stream may still start counting
+        }
+      }
+      this.#callChanged();
+    } catch (err) {
+      logFailure(err);
+    }
+  }
+
+  // The fetch adapter's request.signal fired. Counted only when the response wasn't finished:
+  // before finish() returned it, or while a watched stream was still open. After an unwatched body
+  // was returned, Caliper can't see when it finished (some runtimes abort after every normal
+  // finish), so it isn't counted and the record says so.
+  requestAborted() {
+    if (!this.#returned || (this.#watchingStream && !this.#streamOver)) this.clientGone("request.signal abort", "requestSignal");
+    else if (!this.#watchingStream) {
+      this.#problem("request.signal aborted after the response was returned; not counted (Caliper can't see when that body finished)");
+      this.#callChanged(); // the record may already be saved
+    }
+  }
+
+  // Adapter notes, not for apps.
+  responseReturned() {
+    this.#returned = true;
+  }
+  noDisconnectDetection() {
+    this.#problem("can't detect client disconnect on this runtime");
+  }
+  disconnectUnconfirmed(line: string) {
+    this.#unconfirmedLine = line;
+  }
+
+  #afterGone(call: CallRecord, t: number) {
+    if (call.bytesAtGone === undefined || this.#clientGone === null) return;
+    call.bytesAfterGone = (call.bytes ?? 0) - call.bytesAtGone;
+    call.endAfterGoneMs = t - this.#clientGone;
+  }
+
+  // A mark the app already set keeps the app's value.
+  #autoMark(name: string, ms: number) {
+    if (name in this.#marks && !this.#autoNames.has(name)) {
+      this.#problem(`autoMarks: the app already marked ${name}; that call's time is only in calls`);
+      return;
+    }
+    this.#autoNames.add(name);
+    this.#marks[name] = ms;
+  }
+
+  // A record already saved is saved again, at most every RESAVE_MS.
+  #callChanged() {
+    if (this.#saves === 0 || this.#resavePending) return;
+    this.#resavePending = true;
+    const wait = Math.max(0, this.#lastSaveAt + RESAVE_MS - Date.now());
+    const later = new Promise<void>((resolve) => setTimeout(resolve, wait)).then(() => {
+      this.#resavePending = false;
+      return this.save();
+    });
+    try {
+      this.#defer(later);
+    } catch (err) {
+      logFailure(err);
+    }
+  }
+
+  // autoMarks is on and recording: the adapters save once more when the response ends.
+  get tracksCalls() {
+    return this.#calls !== null;
   }
 
   // A name SPEC.md doesn't allow is skipped and reported in the record's problems, never thrown.
@@ -218,25 +442,45 @@ export class CaliperRun {
     this.#problems.push(this.#problems.length < MAX_PROBLEMS ? text : `more problems not recorded (only the first ${MAX_PROBLEMS} are kept)`);
   }
 
-  // Passes every chunk through unchanged (same bytes, same chunk boundaries);
-  // it only notes when the first one with bytes arrives, then saves the record.
+  // Passes every chunk through unchanged (same bytes, same chunk boundaries), reading the source
+  // only when the runtime reads (no read-ahead); it notes when the first chunk with bytes arrives,
+  // then saves the record. The runtime cancelling it before it ended is the client leaving
+  // ("response cancelled"): noted first, then the cancel goes on to the source (on Workers that
+  // source is often the model's own body, so its open call gets bytesAtGone before it's cancelled).
   watchFirstChunk<T>(stream: ReadableStream<T>): ReadableStream<T> {
     this.#watchingStream = true;
     let seen = false;
-    return stream.pipeThrough(
-      new TransformStream<T, T>({
-        transform: (chunk, controller) => {
-          if (!seen && hasBytes(chunk)) {
+    const reader = stream.getReader();
+    return new ReadableStream<T>(
+      {
+        pull: async (controller) => {
+          let next: Awaited<ReturnType<typeof reader.read>>;
+          try {
+            next = await reader.read();
+          } catch (err) {
+            controller.error(err);
+            return;
+          }
+          if (next.done) {
+            this.#streamOver = true;
+            // autoMarks: one final save, with the calls that finished while the reply streamed.
+            if (!seen || this.tracksCalls) void this.save();
+            controller.close();
+            return;
+          }
+          if (!seen && hasBytes(next.value)) {
             seen = true;
             this.mark("firstChunk");
             void this.save();
           }
-          controller.enqueue(chunk);
+          controller.enqueue(next.value);
         },
-        flush: () => {
-          if (!seen) void this.save();
+        cancel: (reason) => {
+          if (!this.#streamOver) this.clientGone("response cancelled", "responseCancelled");
+          return reader.cancel(reason);
         },
-      })
+      },
+      { highWaterMark: 0 },
     );
   }
 
@@ -245,15 +489,21 @@ export class CaliperRun {
   save(): Promise<void> {
     let saved: Promise<void>;
     try {
+      const problems = [...this.#problems];
+      if (this.#unconfirmedLine && this.#clientGone === null && problems.length < MAX_PROBLEMS) problems.push(this.#unconfirmedLine);
       const record: TimingRecord = {
         id: this.id,
         ...(isWorkers() && { runtime: "workers" as const }),
         status: this.status,
         marks: { ...this.#marks },
-        ...(this.#problems.length && { problems: [...this.#problems] }),
+        ...(this.#clientGone !== null && { clientGone: this.#clientGone, goneVia: this.#goneVia! }),
+        ...(this.#clientGone !== null && Object.keys(this.#goneSignals).length && { goneSignals: { ...this.#goneSignals } }),
+        ...(problems.length && { problems }),
+        ...(this.#calls?.length && { calls: this.#calls.map((c) => ({ ...c })) }),
         ...(this.#prompt && { prompt: { messages: this.#prompt.map((m) => ({ ...m, ...(m.parts && { parts: m.parts.map((p) => ({ ...p })) }) })) } }),
       };
       this.#saves++;
+      this.#lastSaveAt = Date.now();
       saved = this.#lastSave.then(() => this.#store.put(this.id, record)).catch(logFailure);
       this.#lastSave = saved;
     } catch (err) {

@@ -1,6 +1,9 @@
 // Self-contained HTML timeline for an audit: inline CSS/JS, no external requests.
 
 import type { AdviceItem } from "./advice.js";
+import type { FingerprintReport } from "./shape.js";
+import type { GhostReport } from "./ghost.js";
+import type { PreflightReport } from "./preflight.js";
 import type { Bar, BarPart, Hint, HintList } from "./hints.js";
 import type { PromptView, RowSource, ServerReport, ServerRow } from "./serverblock.js";
 import type {
@@ -49,6 +52,9 @@ export interface ReportInput {
   verdict: string[]; // the median wait, then one line per side (hints.ts verdictLines)
   bars: { browser: Bar | null; server: Bar | null }; // null when there's nothing to draw
   advice: AdviceItem[]; // advice.ts adviceItems; none fired is an empty list
+  fingerprint: FingerprintReport; // shape.ts: how the answer arrives, with its evidence
+  ghost: GhostReport | null; // null without --ghost-tokens
+  preflight: PreflightReport | null; // null: not computed (always computed by audit)
 }
 
 // The button by name (as the regex it's matched with), or the CSS selector.
@@ -74,7 +80,7 @@ const SEGMENTS: { key: SegmentKey; legend: string }[] = [
 
 // Top to bottom: the verdict; each side's bar and where to look (browser, then the server, never
 // merged); the checks; then everything else in a collapsed Details.
-export function renderReport({ url, measure, chat, output, steps, startedAt, summary, runs, failed, unidentified, requestFailed, stop, double, canary, csp, checks, server, hints, verdict, bars, advice }: ReportInput): string {
+export function renderReport({ url, measure, chat, output, steps, startedAt, summary, runs, failed, unidentified, requestFailed, stop, double, canary, csp, checks, server, hints, verdict, bars, advice, fingerprint, ghost, preflight }: ReportInput): string {
   const timeline: ChartRun[] = runs.map((run) => ({ ...run, bars: barSegments(run) }));
   const scale = Math.max(...runs.map((r) => r.total), 1);
   const ticks = niceTicks(scale);
@@ -127,10 +133,13 @@ export function renderReport({ url, measure, chat, output, steps, startedAt, sum
   ${server ? serverTop(server, hints.server, bars.server) : ""}
 
   ${summaryBlock(checks, advice)}
+  ${fingerprintSection(fingerprint)}
   ${stop ? stopSection(stop) : ""}
   ${double ? doubleSection(double) : ""}
   ${canary ? canarySection(canary) : ""}
   ${csp ? cspSection(csp) : ""}
+  ${preflight ? preflightSection(preflight) : ""}
+  ${ghost ? ghostSection(ghost) : ""}
 
   <details class="more">
     <summary>Details: every run, the data, request matching${server ? ", server marks" : ""}</summary>
@@ -487,6 +496,63 @@ function summaryBlock(entries: SummaryEntry[], advice: AdviceItem[]): string {
   </section>`;
 }
 
+// Pre-Flight Time: Measured (lines, ranked items with code pointers, the median visit's timeline)
+// → Things to check → Fix → Read more → the re-test command.
+function preflightSection(r: PreflightReport): string {
+  const label = (l: { label: string | null }) => (l.label ? ` <span class="muted">(${esc(l.label)})</span>` : "");
+  const scale = r.timeline?.aiStart ?? 0;
+  const pctOf = (v: number) => `${((v / scale) * 100).toFixed(2)}%`;
+  return `<section aria-labelledby="preflight-h">
+    <h2 id="preflight-h">Pre-Flight Time</h2>
+    <p class="verdict">${esc(r.verdict)} *</p>
+    <h3>Measured</h3>
+    <ul class="notes">${r.lines.map((l) => `<li>${esc(l.text)}${label(l)}</li>`).join("")}</ul>
+    ${r.items.length ? `<table><caption>Before the AI call, slowest first (measured)</caption><thead><tr><th scope="col">ms</th><th scope="col">Share of time to first word</th><th scope="col">Call or mark</th><th scope="col">In your code</th></tr></thead><tbody>
+      ${r.items.map((i) => `<tr><td>${i.ms}</td><td>${i.share === null ? "?" : `${Math.round(i.share * 100)}%`}</td><td class="wrap">${esc(i.label)}${i.visits > 1 ? ` <span class="muted">(${i.visits} visits)</span>` : ""}</td><td class="wrap">${i.pointers.map(esc).join("<br>")}</td></tr>`).join("")}
+    </tbody></table>` : ""}
+    ${r.timeline && scale > 0 ? `<figure class="pf-timeline"><figcaption>Marked visit ${r.timeline.visit}: calls before the AI call (at ${Math.round(scale)} ms); overlapping calls are drawn apart, never added up</figcaption>
+      ${r.timeline.bars.map((b) => `<div class="pf-row"><span class="pf-track"><span class="pf-bar" style="left:${pctOf(b.from)};width:${pctOf(Math.max(b.to - b.from, scale / 200))}"></span></span><span class="wrap">${esc(b.label)}</span></div>`).join("")}
+    </figure>` : ""}
+    ${r.thingsToCheck.length ? `<h3>Things to check</h3><ul>${r.thingsToCheck.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : ""}
+    ${r.fix ? `<p class="fix">${esc(r.fix)}</p>` : ""}
+    ${r.readMore.length ? `<h3>Read more</h3><ul>${r.readMore.map((u) => `<li><a href="${esc(u)}" rel="noopener noreferrer">${esc(u)}</a></li>`).join("")}</ul>` : ""}
+    ${r.retest ? `<h3>Re-test</h3><pre><code>${esc(r.retest)}</code></pre>` : ""}
+    <ul class="notes muted">${r.footnotes.map((f) => `<li>* ${esc(f)}</li>`).join("")}</ul>
+  </section>`;
+}
+
+// Ghost Tokens: Measured → Things to check → Fix → Read more → the re-test command. Every number
+// carries its label (measured / calculated / estimate).
+function ghostSection(r: GhostReport): string {
+  const label = (l: { label: string | null }) => (l.label ? ` <span class="muted">(${esc(l.label)})</span>` : "");
+  const lines = (ls: { text: string; label: string | null }[]) => `<ul class="notes">${ls.map((l) => `<li>${esc(l.text)}${label(l)}</li>`).join("")}</ul>`;
+  const name = (kind: string) => (kind === "stop" ? "Stop" : "Left the page");
+  return `<section aria-labelledby="ghost-h">
+    <h2 id="ghost-h">Ghost tokens</h2>
+    <p class="verdict">${esc(r.verdict)} *</p>
+    <h3>Measured</h3>
+    ${r.parts.map((p) => `<h4>${esc(p.title)}: ${esc(p.score)} — ${esc(p.why)}</h4>${lines(p.lines)}`).join("")}
+    ${r.money.length ? lines(r.money) : ""}
+    ${r.whatIf ? `<table><caption>What-if per 1,000 answers (estimate)</caption><thead><tr><th scope="col">Abandoned</th>${r.parts.map((p) => `<th scope="col">${name(p.kind)}</th>`).join("")}</tr></thead><tbody>
+      ${r.whatIf.map((w) => `<tr><th scope="row">${Math.round(w.share * 100)}%</th>${w.texts.map((t) => `<td>${esc(t)}</td>`).join("")}</tr>`).join("")}
+    </tbody></table>` : ""}
+    ${r.thingsToCheck.length ? `<h3>Things to check</h3><ul>${r.thingsToCheck.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : ""}
+    ${r.fix ? `<p class="fix">${esc(r.fix)}</p>` : ""}
+    ${r.readMore.length ? `<h3>Read more</h3><ul>${r.readMore.map((u) => `<li><a href="${esc(u)}" rel="noopener noreferrer">${esc(u)}</a></li>`).join("")}</ul>` : ""}
+    <h3>Re-test</h3><pre><code>${esc(r.retest)}</code></pre>
+    <ul class="notes muted">${r.footnotes.map((f) => `<li>* ${esc(f)}</li>`).join("")}</ul>
+  </section>`;
+}
+
+// A description of the AI feature, not a check: no pass or fail mark.
+function fingerprintSection({ arrives, footnote }: FingerprintReport): string {
+  return `<section aria-labelledby="fingerprint-h" class="fingerprint">
+    <h2 id="fingerprint-h">Fingerprint</h2>
+    <dl class="meta"><dt>Answer arrives</dt><dd>${esc(arrives)} *</dd></dl>
+    <p class="muted">* ${esc(footnote)}</p>
+  </section>`;
+}
+
 // Verdict, fix, checks table and notes, shared by every check section.
 function checksBody({ verdict, fix, checks, notes }: Pick<CheckReport, "verdict" | "fix" | "checks" | "notes">): string {
   const mark = (pass: boolean | null) =>
@@ -572,6 +638,9 @@ h2 { font-size: 16px; margin: 32px 0 12px; }
 code { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; }
 .wrap { overflow-wrap: anywhere; }
 .muted { color: var(--muted); }
+.pf-row { display: flex; gap: 8px; align-items: center; margin: 2px 0; }
+.pf-track { position: relative; flex: 0 0 40%; height: 10px; background: var(--seg-other); opacity: 0.35; border-radius: 2px; }
+.pf-bar { position: absolute; top: 0; height: 10px; background: var(--seg-ttfb, #1baf7a); border-radius: 2px; }
 .meta { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; }
 .meta dt { color: var(--ink-2); }
 .meta dd { margin: 0; }

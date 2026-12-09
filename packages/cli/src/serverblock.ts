@@ -133,12 +133,44 @@ export interface ServerRecord {
   at: Map<string, number>;
   problems: string[]; // what the wrapper reports it skipped or couldn't do (SPEC v1)
   prompt: PromptSize[] | { unreadable: string } | null; // null when the record has none
+  calls: ServerCall[]; // autoMarks' outgoing calls, numbers and names only; empty when none
+}
+
+/** One outgoing call from the record (caliper-timings autoMarks), as far as Caliper reads it. */
+export interface ServerCall {
+  n: number;
+  method: string;
+  host: string;
+  path: string;
+  ai: boolean;
+  start: number;
+  headers?: number;
+  status?: number;
+  errorAt?: number;
+}
+
+// The record's calls that have the fields Caliper reads; any other entry is left out.
+function parseCalls(calls: unknown): ServerCall[] {
+  if (!Array.isArray(calls)) return [];
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+  return calls.flatMap((c): ServerCall[] => {
+    const r = c as Record<string, unknown> | null;
+    if (typeof r !== "object" || r === null) return [];
+    const { n, start } = { n: num(r.n), start: num(r.start) };
+    if (n === undefined || start === undefined || typeof r.method !== "string" || typeof r.host !== "string" || typeof r.path !== "string") return [];
+    return [{
+      n, method: r.method, host: r.host, path: r.path, ai: r.ai === true, start,
+      ...(num(r.headers) !== undefined && { headers: num(r.headers) }),
+      ...(num(r.status) !== undefined && { status: num(r.status) }),
+      ...(num(r.errorAt) !== undefined && { errorAt: num(r.errorAt) }),
+    }];
+  });
 }
 
 // The wrapper's record for one run, or why it can't be used: not the expected shape, another
 // run's record, a mark that isn't a number, or problems that aren't a list of strings.
 export function parseServerRecord(record: unknown, runId: string): ServerRecord | string {
-  const r = record as { id?: unknown; status?: unknown; runtime?: unknown; marks?: unknown; problems?: unknown; prompt?: unknown } | null;
+  const r = record as { id?: unknown; status?: unknown; runtime?: unknown; marks?: unknown; problems?: unknown; prompt?: unknown; calls?: unknown } | null;
   if (typeof r !== "object" || r === null || typeof r.marks !== "object" || r.marks === null) {
     return `the record for run ${runId} has no marks object.`;
   }
@@ -151,7 +183,7 @@ export function parseServerRecord(record: unknown, runId: string): ServerRecord 
     return `the record for run ${runId} has a problems field that isn't a list of strings.`;
   }
   const prompt = r.prompt === undefined ? null : parsePrompt(r.prompt);
-  return { status: typeof r.status === "number" ? r.status : null, runtime: r.runtime, at: new Map(marks as [string, number][]), problems, prompt };
+  return { status: typeof r.status === "number" ? r.status : null, runtime: r.runtime, at: new Map(marks as [string, number][]), problems, prompt, calls: parseCalls(r.calls) };
 }
 
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -192,6 +224,7 @@ interface PromptBlock {
 export interface ServerReport {
   lines: string[]; // the pre-check, visit and "?" lines, as printed
   block: ServerBlock | null; // null when no visit succeeded
+  visits: import("./preflight.js").PreflightVisit[]; // the visits that succeeded, for Pre-Flight Time
 }
 
 // The "Inside the server" block from the k visits that succeeded out of n: every recorded mark
@@ -203,6 +236,17 @@ export interface ServerReport {
 // "workers"; Caliper doesn't guess the server's runtime.
 // uiStream: the marked visit's AI response carried the AI SDK's UI message stream header (seen by
 // the browser, not reported by the server).
+// An autoMarks span (call<n>, call<n>Body) with the call's method, host and path, as the record
+// gives them; when visits disagree on what call <n> was, it says so instead of picking one.
+function callLabel(name: string, visits: { record: ServerRecord }[]): string {
+  const m = /^call(\d+)(Body)?$/.exec(name);
+  if (!m) return name;
+  const n = Number(m[1]);
+  const seen = [...new Set(visits.flatMap((v) => v.record.calls.filter((c) => c.n === n).map((c) => `${c.method} ${c.host}${c.path}`)))];
+  if (seen.length === 0) return name;
+  return `${name} ${seen.length === 1 ? seen[0] : "(varies by visit)"}${m[2] ? " body" : ""}`;
+}
+
 export function serverBlock(visits: { visit: number; record: ServerRecord; uiStream?: boolean }[], n: number): ServerBlock {
   const k = visits.length;
   const statuses = visits.map((v) => v.record.status);
@@ -236,7 +280,7 @@ export function serverBlock(visits: { visit: number; record: ServerRecord; uiStr
   const envelope = anyModelFirst ? [] : visits.filter((v) => v.uiStream);
   const uiLines = envelope.length === 0 ? [] : [uiStreamLine(envelope.length === k ? "" : ` in ${envelope.length === 1 ? "marked visit" : "marked visits"} ${envelope.map((v) => v.visit).join(", ")}`)];
   const spans = [
-    ...pairs.map(({ name, per }) => ({ kind: "span" as const, name, label: name, from: `${name}Start`, note: `${name}Start → ${name}End`, values: per.map((s) => ("value" in s ? s.value : null)) })),
+    ...pairs.map(({ name, per }) => ({ kind: "span" as const, name, label: callLabel(name, visits), from: `${name}Start`, note: `${name}Start → ${name}End`, values: per.map((s) => ("value" in s ? s.value : null)) })),
     { ...model, kind: "model" as const, name: "model", note: undefined, values: visits.map(({ record: { at }, uiStream }) => (at.has(model.from) && at.has(model.to) && !(model === MODEL_SPAN && uiStream) ? at.get(model.to)! - at.get(model.from)! : null)) },
   ].filter((s) => s.values.some((v) => v !== null)).sort((a, b) => middle(a.from) - middle(b.from));
   // Each distinct problem once, in the order first reported, with the visits that reported it.

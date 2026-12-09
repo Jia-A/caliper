@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs, type ParseArgsConfig } from "node:util";
+import { statSync } from "node:fs";
+import { SHAPE_VALUES, type ShapeOverride } from "./shape.js";
 import { CliError, messageOf } from "./errors.js";
 import type { Measure } from "./types.js";
 
@@ -15,6 +17,7 @@ const USAGE = `Usage:
       [--step <text> | --step-selector <css>]... [--runs 3] [--headed] [--auth <path>] [--timeout 60000]
       [--request <"METHOD /path" | regex>] [--report <path> | --no-report] [--settle-ms 2000] [--stop <text>] [--double]
       [--canary] [--canary-input <selector>] [--csp] [--server-timings <origin> [--server-runs 3]]
+      [--repo <path>] [--shape stream|all-at-once] [--ghost-tokens [--price-in <n>] [--price-out <n>] [--currency <symbol>]]
       Measure time from clicking the --measure button to first painted output,
       and break it down using the AI request (auto-detected, or --request: "POST
       /generate" for that method and exact path, or a regex on the URL; a run where
@@ -50,7 +53,9 @@ const USAGE = `Usage:
       --output may then be the message list; the first word is its first new
       visible text after the AI request's first byte, so your own message (an
       avatar or name in it included), images, hidden text and placeholders like
-      "Thinking…" don't count. Each run prints what it timed ("first word shows"). Not yet combinable with --stop, --double or --canary.
+      "Thinking…" don't count. Each run prints what it timed ("first word shows"). Works with --stop
+      and --ghost-tokens (their first word is the first change after the reply's first byte); not yet
+      combinable with --double or --canary.
       --server-timings <origin> (with CALIPER_TOKEN set) adds --server-runs marked
       visits (default 3, 1 to 10) after the runs: in each, the first request after
       the click that matches the AI request the runs picked (method, origin, path;
@@ -61,6 +66,33 @@ const USAGE = `Usage:
       printed with min · median · max across the visits that succeeded, apart
       from the user timings; --report adds the same lines and numbers in their
       own section. The token is never printed.
+      After the checks, "fingerprint" says how the answer arrives, from the AI
+      request's data events in the runs: "stream" (a pause of 24 ms or more
+      between them: provisional, set from local fixtures only), "all at once" (one
+      data event), or "Inconclusive" (many with no such pause: a fast stream and a
+      large reply on a slow link look the same; or the runs disagree), with the
+      evidence and the content-type. --shape stream|all-at-once sets it instead; it
+      then says "set by user" and still shows what was detected.
+      "pre-flight" says how long from the click (or send) until the AI call started:
+      the browser's part (click → request sent) plus the server's part (request
+      arrived → first AI call started, from the marked visits' records; needs
+      --server-timings and caliper-timings' autoMarks, else N/A), with the network
+      beside it, never added in. It ranks every call and mark span that started
+      before the AI call, merges overlapping calls instead of adding them up, shows
+      the time with no outgoing call apart, and for the 3 slowest calls points to
+      where their host or path appears in --repo <path> (default: the current
+      folder; a read-only text search; node_modules, .next, dist, build and .git
+      are skipped). Scale (provisional): good up to 300 ms, poor over 1000 ms.
+      --ghost-tokens times what the AI keeps generating after the user stops or
+      leaves: the --stop run (needs --stop) and one walk-away run that sends the tab
+      to about:blank 500 ms after the first word. With --server-timings (and
+      caliper-timings' autoMarks on the server) both are marked and the server's
+      record says when the model call stopped after the client left: good within
+      500 ms, poor at its natural end or past 5000 ms (provisional). Without it, the
+      server side is N/A and only the browser's part is shown. Ghost tokens and their
+      cost are estimates; --price-in / --price-out are your prices per 1M tokens
+      (no built-in prices), --currency a symbol (default $, never converted). Two
+      extra runs, no injection: on an app that isn't yours, keep to 3 runs.
       After the timings, "Where to look" lists every segment whose median is over
       its layer's limit: the browser (warm runs) and the server (marked visits)
       as separate lists, with things to check for the biggest one.
@@ -134,6 +166,12 @@ const COMMANDS = {
       prompt: { type: "string" },
       "server-timings": { type: "string" },
       "server-runs": { type: "string" },
+      shape: { type: "string" },
+      "ghost-tokens": { type: "boolean", default: false },
+      "price-in": { type: "string" },
+      "price-out": { type: "string" },
+      currency: { type: "string" },
+      repo: { type: "string" },
     },
     optionalValues: { report: DEFAULT_REPORT },
     async run({ url, values, order }) {
@@ -151,9 +189,36 @@ const COMMANDS = {
         if (values["no-report"] && values.report !== undefined) throw new CliError("audit: pass --report <path> or --no-report, not both.");
         if (values.input && values.prompt === undefined) throw new CliError("audit: --input needs --prompt <text>.");
         if (chatRun) {
-          const clash = (["stop", "double", "canary", "canary-input"] as const).find((f) => values[f]);
+          const clash = (["double", "canary", "canary-input"] as const).find((f) => values[f]);
           if (clash) throw new CliError(`audit: --${clash} can't be combined with --input yet.`);
         }
+
+        const shape = values.shape;
+        if (shape !== undefined && !(SHAPE_VALUES as readonly string[]).includes(shape)) {
+          throw new CliError(`audit: --shape must be stream or all-at-once, got "${shape}".`);
+        }
+
+        const ghostTokens = values["ghost-tokens"];
+        if (!ghostTokens) {
+          const stray = (["price-in", "price-out", "currency"] as const).find((f) => values[f] !== undefined);
+          if (stray) throw new CliError(`audit: --${stray} needs --ghost-tokens.`);
+        }
+        if (values["price-in"] !== undefined && values["price-out"] === undefined) {
+          throw new CliError("audit: --price-in needs --price-out (ghost tokens are output tokens).");
+        }
+        const currency = values.currency ?? "$";
+        if (!/^\S{1,4}$/u.test(currency)) throw new CliError(`audit: --currency must be a symbol of 1 to 4 characters (e.g. $, €, CHF), got "${currency}".`);
+
+        if (values.repo !== undefined && values["server-timings"] === undefined) throw new CliError("audit: --repo needs --server-timings (code pointers are for the calls the server recorded).");
+        const repo = values.repo ?? process.cwd();
+        let repoIsDir = false;
+        try {
+          repoIsDir = statSync(repo).isDirectory();
+        } catch {}
+        if (!repoIsDir) throw new CliError(`audit: --repo must be a folder, got "${repo}".`);
+        // The command as run, for the findings' re-test lines. Single quotes, so a shell takes every
+        // argument as it is ($, backticks and ! included). The token is in the environment, never here.
+        const retest = `caliper ${process.argv.slice(2).map((a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replaceAll("'", "'\\''")}'`)).join(" ")}`;
 
         let serverTimings: { origin: string; token: string; runs: number } | undefined;
         if (values["server-runs"] !== undefined && values["server-timings"] === undefined) {
@@ -186,6 +251,10 @@ const COMMANDS = {
           csp: values.csp,
           chat: chatRun ? { input: values.input, prompt: values.prompt! } : undefined,
           serverTimings,
+          shape: shape as ShapeOverride | undefined,
+          repo,
+          retest,
+          ...(ghostTokens && { ghost: { prices: { in: price(values["price-in"], "--price-in"), out: price(values["price-out"], "--price-out"), currency }, retest } }),
         });
       } catch (err) {
         if (!values["no-report"]) console.log("no report written: the audit stopped on the error below");
@@ -194,6 +263,13 @@ const COMMANDS = {
     },
   }),
 };
+
+// A price per 1M tokens: a number ≥ 0 (a decimal point, no thousands separators), or null when not given.
+function price(value: string | undefined, flag: string): number | null {
+  if (value === undefined) return null;
+  if (!/^\d+(\.\d+)?$/.test(value)) throw new CliError(`audit: ${flag} must be a price per 1M tokens like 2.50 (no currency sign), got "${value}".`);
+  return Number(value);
+}
 
 // parseArgs has no optional-value options, so a bare `--flag` (followed by nothing, another
 // flag, or the <url>) becomes `--flag=<default>`.

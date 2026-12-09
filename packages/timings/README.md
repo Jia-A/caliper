@@ -39,6 +39,7 @@ Put the same value in both places: the server's environment, as `CALIPER_TOKEN`,
 | The ms of each mark you set, from when `start()` ran | The text of any message or prompt part |
 | Each prompt message's role and size in UTF-8 bytes | A role that could be text: anything but a lowercase name is stored as `?` |
 | Problems it hit (a bad mark name, an unreadable message), by number only | Anything for a request Caliper didn't mark |
+| With `autoMarks: true`: each outgoing `fetch()` call's method, host, path, status and times, and for likely AI providers the body's bytes and when it finished or was cancelled | Headers, bodies, cookies, query strings, or secret-looking path segments of those calls |
 
 ## Docs
 
@@ -50,6 +51,6 @@ Put the same value in both places: the server's environment, as `CALIPER_TOKEN`,
 - [Cloudflare Workers](https://caliper-audit.vercel.app/docs/timings/cloudflare-workers)
 - [Privacy](https://caliper-audit.vercel.app/docs/timings/privacy)
 
-**Limits:** see [Known limits](https://caliper-audit.vercel.app/docs/timings/known-limits).
+**Limits:** autoMarks see `fetch()` only, not platform bindings yet (Workers AI's `env.AI`, service bindings, D1/KV). See [Known limits](https://caliper-audit.vercel.app/docs/timings/known-limits).
 
 [How it was built](https://github.com/Jia-A/caliper#how-it-was-built) · MIT licensed.

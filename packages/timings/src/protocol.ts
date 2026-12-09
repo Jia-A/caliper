@@ -17,6 +17,59 @@ export type TimingRecord = {
   // Sizes of the messages the app passed to run.prompt(), in order; absent when it wasn't called.
   // Never the text.
   prompt?: { messages: PromptMessageSize[] };
+  // Every outgoing fetch() the request made inside run.track(), in call order, with autoMarks on;
+  // absent when there were none. Never headers, bodies, cookies or query strings.
+  calls?: CallRecord[];
+  // The client left before the response finished: when the server noticed (ms since the request
+  // reached the route), and how it was detected. Absent when it didn't, or couldn't be detected
+  // (problems then says so).
+  // clientGone is the earliest of the fetch adapter's signals; goneSignals keeps each one's time
+  // (requestSignal: request.signal fired; responseCancelled: the runtime cancelled the response
+  // body passed through watchFirstChunk). Absent with the node:http adapter.
+  clientGone?: number;
+  goneVia?: string;
+  goneSignals?: { requestSignal?: number; responseCancelled?: number };
+};
+
+// One outgoing fetch() call (autoMarks). Times are ms since the request reached the route, like
+// marks; a time is absent when the call never got that far, or when it wasn't observed.
+// n: call order, from 1. method: GET, POST, … ("?" when it isn't a plain word). host: name and
+// port. path: no query string or fragment; secret-looking segments are ":redacted". ai: the host is
+// on the built-in list or in aiHosts — a label, not proof. headers: response headers received.
+// status: the response status. bodyTracked: whether the body was observed (AI calls only); when
+// false, end, bytes and cancelled are never known. bytes: what the app has read so far, after
+// decompression. end: the body finished. cancelled: the app cancelled the body before it finished.
+// error / errorAt: the request (before headers) or the body failed, and when; "aborted" when the
+// error was an AbortError. bytesAtGone: an AI call whose body was still open when the client left:
+// bytes the app had read then. bytesAfterGone / endAfterGoneMs: once that body finished, was
+// cancelled or failed: the bytes read after the client left, and how long after it the body stopped.
+export type CallRecord = {
+  n: number;
+  method: string;
+  host: string;
+  path: string;
+  ai: boolean;
+  start: number;
+  headers?: number;
+  status?: number;
+  bodyTracked: boolean;
+  bytes?: number;
+  end?: number;
+  cancelled?: number;
+  error?: "request failed" | "body failed" | "aborted";
+  errorAt?: number;
+  bytesAtGone?: number;
+  bytesAfterGone?: number;
+  endAfterGoneMs?: number;
+  // AI calls whose body is tracked: the stream's format ("unknown": not an event stream, or no
+  // event of a known format: bytes only). usage: the provider's own token numbers, when it sent
+  // them (measured; usually once, at the end, so a call stopped early has none). textChars: code
+  // points of answer text that arrived; textCharsAfterGone: of those, after the client left.
+  // Numbers only: the text itself is never recorded.
+  format?: "openai-chat" | "openai-responses" | "anthropic" | "gemini" | "unknown";
+  usage?: { inputTokens?: number; outputTokens?: number };
+  textChars?: number;
+  textCharsAfterGone?: number;
 };
 
 // role: a lowercase name, or "?" when the app's wasn't one. bytes: the content's UTF-8 length,

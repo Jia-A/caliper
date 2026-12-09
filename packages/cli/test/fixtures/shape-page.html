@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Shape fixture</title>
+</head>
+<body>
+<!-- The answer-shape fingerprint. Generate posts to /shape/reply?kind=<this page's ?kind> and shows
+     the reply as it's read: SSE events as they arrive, a JSON reply's answer once it's all in. -->
+<button id="generate">Generate</button>
+<div id="out"></div>
+<script>
+  const kind = new URLSearchParams(location.search).get("kind") ?? "stream";
+  document.getElementById("generate").addEventListener("click", async () => {
+    const out = document.getElementById("out");
+    const res = await fetch(`/shape/reply?kind=${kind}`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    if (res.headers.get("content-type").startsWith("application/json")) {
+      out.textContent = (await res.json()).answer;
+      return;
+    }
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += value;
+      const events = buffer.split("\n\n");
+      buffer = events.pop();
+      for (const event of events) out.textContent += JSON.parse(event.replace(/^data: /, "")).t;
+    }
+  });
+</script>
+</body>
+</html>

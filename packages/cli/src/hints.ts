@@ -250,8 +250,17 @@ export function coldOpposite(cold: { segments: Segment[] }, warm: { segments: Se
   return out;
 }
 
-// The row's median over the visits that recorded it: the table's median, or its only value.
-const rowMedian = (row: ServerRow) => row.stats?.median ?? row.values.find((v) => v !== null)!;
+
+// A span's part before first bytes (at, ms since arrival) in visit i: anything about the time to
+// first bytes counts work after them as 0. Unclipped when at or the span's start isn't known.
+const UP_TO_FIRST_BYTES = " (up to first bytes)";
+function beforeFirstBytes(block: ServerBlock, row: ServerRow, i: number, at: number | null): number | null {
+  const v = row.values[i];
+  if (v == null || at == null) return v ?? null;
+  const start = block.marks.find((r) => r.name === (row.kind === "model" ? "modelCallSent" : `${row.name}Start`))?.values[i];
+  if (start == null) return v;
+  return Math.max(0, Math.min(start + v, at) - start);
+}
 
 /** Server hints from the block's spans: app-named spans and model call → first bytes sent. */
 export function serverHints(block: ServerBlock): HintList {
@@ -264,16 +273,19 @@ export function serverHints(block: ServerBlock): HintList {
   for (const row of block.spans) {
     if (row.kind === "mark") continue;
     const layer = SERVER[row.kind];
-    const m = rowMedian(row);
-    if (m <= layer.limit.ms) continue;
-    const got = row.values.filter((v): v is number => v !== null);
+    // Each visit's span up to its first bytes (work after them counts 0).
+    const values = row.values.map((_, i) => beforeFirstBytes(block, row, i, firstBytes?.values[i] ?? null));
+    const got = values.filter((v): v is number => v !== null);
+    const m = median(got);
+    if (m === null || m <= layer.limit.ms) continue;
+    const clipped = values.some((v, i) => v !== row.values[i]);
     // Each visit's own share of its time to first bytes sent, then the median.
     const shares = firstBytes
-      ? row.values.flatMap((v, i) => (v === null || !firstBytes.values[i] ? [] : [(v / firstBytes.values[i]!) * 100]))
+      ? values.flatMap((v, i) => (v === null || !firstBytes.values[i] ? [] : [(v / firstBytes.values[i]!) * 100]))
       : [];
     const share = median(shares);
     hints.push({
-      label: row.label,
+      label: clipped ? `${row.label}${UP_TO_FIRST_BYTES}` : row.label,
       median: m,
       limit: layer.limit.ms,
       basis: `${layer.limit.basis} ${CAVEAT}`,
@@ -476,10 +488,11 @@ export function serverBar(block: ServerBlock): Bar | null {
   const parts = block.spans
     .flatMap((s) => {
       const start = mark(s.kind === "model" ? "modelCallSent" : `${s.name}Start`)?.values[i];
-      const ms = s.values[i];
+      const ms = beforeFirstBytes(block, s, i, axisEnd(i));
       if (start == null || ms == null || s.kind === "mark") return [];
       const limit = s.kind === "model" ? LIMITS.model.ms : LIMITS.instant.ms;
-      return [{ label: s.label, ms, start, over: ms > limit, limit }];
+      const label = ms !== s.values[i] ? `${s.label}${UP_TO_FIRST_BYTES}` : s.label;
+      return [{ label, ms, start, over: ms > limit, limit }];
     })
     .sort((a, b) => a.start - b.start);
   // Each span on the first row where it doesn't overlap the one before.

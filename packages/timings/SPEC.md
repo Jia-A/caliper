@@ -72,6 +72,8 @@ A mark is a name and the number of milliseconds since the server's route receive
 | `marks` | name → ms, as above; may be empty |
 | `runtime` | optional, see below |
 | `prompt` | optional, added in caliper-timings 0.2.0: the sizes of the prompt's messages, see [Prompt sizes](#prompt-sizes). Leave it out when the app didn't report a prompt. |
+| `calls` | optional, added with autoMarks: the outgoing `fetch()` calls the request made, see [Calls](#calls). Leave it out when there were none or autoMarks is off. |
+| `clientGone`, `goneVia`, `goneSignals` | optional: the client left before the response finished, see [Client disconnect](#client-disconnect). Leave them out when it didn't, or when it couldn't be detected. |
 | `problems` | optional: a list of strings, in words, saying what the implementation skipped or couldn't do for this request. The reference writes `mark name "db-start" rejected — use a letter, then up to 63 letters, digits or _ (e.g. dbStart)`, keeps each one once and at most 20, then adds one line saying more were dropped. Leave the field out when there's nothing to report. Caliper prints each one as given, with control characters escaped and anything past 200 characters cut. A `problems` that isn't a list of strings makes Caliper reject the record. |
 
 **When it's saved:** for a streamed response, at the first chunk with bytes, so marks made after that aren't in the record. For any other response, when it finishes or the connection closes.
@@ -92,6 +94,48 @@ Records should expire. The reference keeps them for 10 minutes after the last wr
 - When the app passes something that isn't a list, there's no `prompt`, and `problems` says so.
 
 Older readers ignore the field, and a record without it is still valid: v1 is unchanged for servers that don't report a prompt.
+
+### Calls
+
+With autoMarks on (an option of the reference implementation), the server times every outgoing `fetch()` the marked request makes, with no marks from the app. `calls` lists them in the order they started:
+
+```json
+{ "n": 1, "method": "POST", "host": "api.openai.com", "path": "/v1/chat/completions", "ai": true,
+  "start": 8, "headers": 60, "status": 200, "bodyTracked": true, "bytes": 1429, "end": 433 }
+```
+
+- **Times** are ms since the request reached the route, like marks. `start`: the call was made. `headers`: its response headers arrived. `end`: its body finished. `cancelled`: the app cancelled the body before it finished. `error` (`"request failed"` before headers, `"body failed"` after, or `"aborted"` when the error is an `AbortError` or the call's own signal had fired) with `errorAt`. A time is absent when the call never got that far or it wasn't observed. Never estimated.
+- **`host`** is the name and port; **`path`** has no query string or fragment, and a segment that looks like a secret is `:redacted`. The reference redacts a segment with a known key prefix (`sk-`, `ghp_`, `xoxb-`, `AIza`, `bot<id>:`, …), or with a `:`-separated piece that is a JWT, 20+ characters mixing lower case, upper case and digits, or 32+ hex digits. User names and passwords in the URL, headers, bodies and cookies are never recorded.
+- **`ai`** is a label from the host: `true` when it's on the built-in list (`api.openai.com`, `api.anthropic.com`, `generativelanguage.googleapis.com`, `openrouter.ai`, `api.groq.com`, `api.mistral.ai`, `api.together.xyz`) or one the app added. It's a hint, not proof that the call went to a model.
+- **The body** is observed only for `ai` calls (`bodyTracked: true`): `bytes` is what the app has read so far, after decompression, and `end` or `cancelled` says how it stopped. Bytes reach the app as they arrive; the server reads nothing the app hasn't asked for. For other calls, and when an AI call's response couldn't be wrapped (then `problems` says so), `bodyTracked` is `false` and `bytes`, `end` and `cancelled` are absent.
+- **Token numbers** (AI calls whose body is tracked): when the body is an event stream (`text/event-stream`), each complete event is read as JSON for numbers only. `format` is `"openai-chat"` (Chat Completions and compatible APIs), `"openai-responses"`, `"anthropic"` or `"gemini"`, told apart by each event's shape, or `"unknown"` (not an event stream, or no event of a known format: bytes only). `usage` is `{ inputTokens, outputTokens }` as the provider sent them (measured: a provider sends them at the end of the call, or as a running count with every event, as Gemini does, and the last one read is kept; so a call stopped early has none, or the count up to where it stopped). `textChars` is how many characters (code points) of answer text arrived, and `textCharsAfterGone` how many of them after `clientGone`. An event over 1 MB stops the count for that call (`problems` says so). The text itself is never recorded or logged.
+- **Marks:** each call also sets `call<n>Start` and `call<n>End` (sent → headers: the span `call<n>`), and, when its body is tracked, `call<n>BodyStart` and `call<n>BodyEnd` (headers → finished or cancelled: the span `call<n>Body`). Readers that don't know `calls` show these as ordinary spans. A name the app already marked keeps the app's value, and `problems` says so.
+- At most 100 calls per request; `problems` then says the rest weren't recorded.
+- **Saving:** a record already saved (at the first chunk of a streamed reply) is saved again when a call changes, at most every 250 ms, and once more when the response ends.
+- **Never the app's calls to its own store:** the reference's Upstash store calls bypass autoMarks.
+
+#### Known limits
+
+- **Token numbers come from the providers' documented event shapes**; only Gemini's was checked against the real provider (`gemini-3.5-flash-lite`, 2026-12-09: format, usage and text characters). A format Caliper doesn't know is bytes only.
+- **Redaction misses a lower-case-only token under 32 characters**, such as a 25-character lower-case API key: it can't be told apart from an id like a cuid, so it's kept. Redacting it would also hide every cuid.
+- Only `fetch()` calls are recorded: not `pg`, Prisma, `node:http` or raw sockets.
+- **Platform bindings aren't `fetch()` calls**, so they aren't recorded yet: e.g. Workers AI's `env.AI.run()` (checked: it never passes through `globalThis.fetch`), service bindings, D1, KV. `run.mark()` records plain marks only; nothing labels a call as the AI call, so Caliper's Pre-Flight Time and Ghost Tokens say no AI call was found.
+- Without AsyncLocalStorage nothing is recorded, and `problems` says so.
+- Cloudflare Workers: run locally only (`wrangler dev` 4.172.1, `nodejs_als`, compatibility date 2026-11-17, `request.signal` and response cancel both seen), not deployed and not with `nodejs_compat`. Not yet tested: Next.js patching `fetch` after the reference has. Next.js patching first was tested once.
+
+### Client disconnect
+
+`clientGone` is when the server noticed the client had left before the response finished (Stop clicked, tab closed): ms since the request reached the route, like marks. `goneVia` says how it was detected:
+
+- `"response closed before it finished (node:http)"`: the response closed before everything was written out.
+- `"request.signal abort"`: the incoming request's signal fired. It counts only before the response was returned, or while a reply passed through `watchFirstChunk` was still streaming. After any other body has been returned, the server can't see when that body finished (some runtimes abort the signal after every normal finish), so it isn't counted and `problems` says so.
+- `"response cancelled"`: the runtime cancelled a reply passed through `watchFirstChunk` before it ended. It's noted before the cancel goes on to the reply's source, so when that source is an AI call's body (piped straight through), the call is still open at `clientGone`. On Cloudflare Workers (`wrangler dev` 4.172.1) this came 0–5 ms before `request.signal` fired, in 8 of 8 Stop or leave runs.
+
+With the fetch adapter, `clientGone` is the earliest of the two, `goneVia` names that one, and `goneSignals` keeps each one's own time: `{ "requestSignal": 1536, "responseCancelled": 1531 }` (either may be absent).
+
+It's when the server *noticed*, which can be after the client left. A request whose runtime has no `request.signal` gets no `clientGone`, and `problems` says `can't detect client disconnect on this runtime`. On Cloudflare Workers the signal only fires with a compatibility date of 2026-11-17 or later, or the `enable_request_signal` flag, which code can't check from inside: a Workers record with no `clientGone` says it wasn't confirmed, unless the app passes `requestSignal: true` to confirm the flag is on.
+
+With autoMarks, each AI call whose body was still open at `clientGone` gets `bytesAtGone` (bytes the app had read by then). When that body finishes, is cancelled or fails, it gets `bytesAfterGone` (bytes read after the client left) and `endAfterGoneMs` (how long after `clientGone` it stopped). An app that passes the abort on to its model call shows `error: "aborted"`, `bytesAfterGone: 0` and a small `endAfterGoneMs`. One that doesn't shows the bytes the model kept sending.
 
 ### `runtime`
 

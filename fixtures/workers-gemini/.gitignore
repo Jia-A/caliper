@@ -1,0 +1,9 @@
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.wrangler/
+node_modules/
+package-lock.json
+*.html.report
+caliper-report*.html
+reports/
