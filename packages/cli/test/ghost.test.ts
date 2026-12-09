@@ -167,6 +167,19 @@ test("the verdict line: score, why, tokens and cost", () => {
   assert.equal(r.verdict, "poor — left the page: the AI call ran to its natural end, 2600 ms after the client left · ~70 ghost tokens after Stop, ~400 after leaving (estimate) · up to ~$0.004 per abandoned answer (estimate)");
 });
 
+test("a stopped call's usage (a running count, as Gemini sends) is priced as what was counted before it stopped, never as the whole answer", () => {
+  // Gemini sends usageMetadata with every event, so a call cancelled mid-answer still carries usage.
+  const stopped = server(call({ cancelled: 1531, bytesAtGone: 5000, bytesAfterGone: 284, endAfterGoneMs: 5, format: "gemini", usage: { inputTokens: 19, outputTokens: 259 }, textChars: 1378, textCharsAfterGone: 60 }), { clientGone: 1526 });
+  const part = describeGhost([stop(stopped)], { in: 0.3, out: 2.5, currency: "$" }, RETEST).parts[0]!;
+  assert.ok(!part.lines.some((l) => l.text.startsWith("the whole answer cost")), part.lines.map((l) => l.text).join("\n"));
+  assert.ok(part.lines.some((l) => l.label === "calculated" && l.text === "the usage the provider reported before the call stopped cost $0.00065 (the provider's usage × your prices); not a whole answer's cost"));
+  const aborted = server(call({ ...ABORTED, usage: { inputTokens: 10, outputTokens: 20 } }));
+  assert.ok(describeGhost([leave(aborted)], { in: 1, out: 1, currency: "$" }, RETEST).parts[0]!.lines.some((l) => l.text.startsWith("the usage the provider reported before the call stopped cost")));
+  const { footnotes } = describeGhost([stop(stopped)], NO_PRICE, RETEST);
+  assert.ok(!footnotes.some((f) => f.includes("once per call")), "Gemini sends a running count, not once per call");
+  assert.ok(footnotes.some((f) => f.startsWith("Ghost tokens are an estimate: a provider's usage is sent at the end of a call, or as a running count with every event (Gemini),")));
+});
+
 test("footnotes: the provisional scale and how tokens are estimated", () => {
   const { footnotes } = describeGhost([leave(server(NATURAL))], NO_PRICE, RETEST);
   assert.ok(footnotes.includes(`Scale (provisional, not yet calibrated on real apps): good = the AI call was aborted within ${GHOST_STOP_GOOD_MS} ms of the client leaving; poor = it ran to its natural end or kept going over ${GHOST_STOP_POOR_MS} ms; needs work = in between.`));
