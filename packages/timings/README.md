@@ -51,6 +51,6 @@ Put the same value in both places: the server's environment, as `CALIPER_TOKEN`,
 - [Cloudflare Workers](https://caliper-audit.vercel.app/docs/timings/cloudflare-workers)
 - [Privacy](https://caliper-audit.vercel.app/docs/timings/privacy)
 
-**Limits:** see [Known limits](https://caliper-audit.vercel.app/docs/timings/known-limits).
+**Limits:** autoMarks see `fetch()` only, not platform bindings yet (Workers AI's `env.AI`, service bindings, D1/KV). See [Known limits](https://caliper-audit.vercel.app/docs/timings/known-limits).
 
 [How it was built](https://github.com/Jia-A/caliper#how-it-was-built) · MIT licensed.
