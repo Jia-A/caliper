@@ -50,6 +50,8 @@ export interface GhostCall {
 export interface GhostServer {
   clientGone: number | null;
   goneVia: string | null;
+  // Each disconnect signal's own time, when the record kept them (fetch adapter).
+  goneSignals?: { requestSignal?: number; responseCancelled?: number };
   call: GhostCall | null; // the AI call open when the client left, else the first AI call
   problems: string[];
   waitedMs: number | null; // the call was still open when Caliper stopped waiting, this long after Stop / leaving
@@ -106,7 +108,7 @@ const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : u
 // The server record as Ghost Tokens reads it, or why it can't be used.
 export function parseGhostRecord(raw: unknown): GhostServer | string {
   if (typeof raw !== "object" || raw === null) return "the record isn't an object";
-  const r = raw as { clientGone?: unknown; goneVia?: unknown; problems?: unknown; calls?: unknown };
+  const r = raw as { clientGone?: unknown; goneVia?: unknown; goneSignals?: unknown; problems?: unknown; calls?: unknown };
   const calls = (Array.isArray(r.calls) ? r.calls : []).filter((c): c is Record<string, unknown> => typeof c === "object" && c !== null && c.ai === true);
   const picked = calls.find((c) => num(c.bytesAtGone) !== undefined) ?? calls[0] ?? null;
   let call: GhostCall | null = null;
@@ -122,6 +124,12 @@ export function parseGhostRecord(raw: unknown): GhostServer | string {
   return {
     clientGone: num(r.clientGone) ?? null,
     goneVia: typeof r.goneVia === "string" ? r.goneVia : null,
+    ...(typeof r.goneSignals === "object" && r.goneSignals !== null && {
+      goneSignals: {
+        ...(num((r.goneSignals as Record<string, unknown>).requestSignal) !== undefined && { requestSignal: num((r.goneSignals as Record<string, unknown>).requestSignal) }),
+        ...(num((r.goneSignals as Record<string, unknown>).responseCancelled) !== undefined && { responseCancelled: num((r.goneSignals as Record<string, unknown>).responseCancelled) }),
+      },
+    }),
     call,
     problems: Array.isArray(r.problems) ? r.problems.filter((p): p is string => typeof p === "string") : [],
     waitedMs: null,
@@ -143,6 +151,15 @@ function endedBeforeGone(c: GhostCall, clientGone: number): string {
   if (at === undefined) return `the AI call's body had closed ${seen}`;
   const verb = c.cancelled !== undefined ? "was cancelled" : c.error === "aborted" ? "was aborted" : "failed";
   return `the AI call ${verb} ${clientGone - at} ms ${seen}; the record can't show whether leaving caused it`;
+}
+
+// The fetch adapter's other disconnect signal, when it came too: "; request.signal abort at 1536 ms".
+function otherSignal(s: GhostServer): string {
+  const g = s.goneSignals;
+  if (!g) return "";
+  if (s.goneVia === "response cancelled" && g.requestSignal !== undefined) return `; request.signal abort at ${g.requestSignal} ms`;
+  if (s.goneVia === "request.signal abort" && g.responseCancelled !== undefined) return `; response cancelled at ${g.responseCancelled} ms`;
+  return "";
 }
 
 function scorePart(e: GhostExperiment): { score: Score; why: string } {
@@ -209,7 +226,7 @@ function describePart(e: GhostExperiment, prices: Prices): GhostPart {
   let cost: number | null = null;
   const s = e.server;
   if (s !== null && typeof s !== "string") {
-    measured(s.clientGone !== null ? `server: the client left ${s.clientGone} ms after the request arrived (${s.goneVia ?? "?"})` : "server: didn't see the client leave");
+    measured(s.clientGone !== null ? `server: the client left ${s.clientGone} ms after the request arrived (${s.goneVia ?? "?"}${otherSignal(s)})` : "server: didn't see the client leave");
     for (const p of s.problems) lines.push({ text: `server says: ${p}`, label: null });
     const c = s.call;
     if (c) {

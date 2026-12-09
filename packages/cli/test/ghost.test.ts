@@ -77,6 +77,23 @@ test("a call cancelled just before the server saw the client leave: N/A, stated 
   assert.equal(describeGhost([leave(noTime)], NO_PRICE, RETEST).parts[0]!.why, "the AI call's body had closed before the server saw the client leave");
 });
 
+test("Workers: response cancelled first, request.signal later — scored from the earliest, both times shown, measured", () => {
+  const raw = {
+    id: "w", status: 200, marks: {}, clientGone: 1531, goneVia: "response cancelled", goneSignals: { responseCancelled: 1531, requestSignal: 1536 },
+    calls: [call({ n: 1, host: "generativelanguage.googleapis.com", cancelled: 1531, bytes: 5284, bytesAtGone: 5284, bytesAfterGone: 0, endAfterGoneMs: 0, format: "gemini", usage: { inputTokens: 19, outputTokens: 259 }, textChars: 1378, textCharsAfterGone: 0 })],
+  };
+  const parsed = parseGhostRecord(raw) as GhostServer;
+  const part = describeGhost([stop(parsed)], NO_PRICE, RETEST).parts[0]!;
+  assert.deepEqual([part.score, part.why], ["good", "the AI call was cancelled 0 ms after the client left"]);
+  assert.ok(part.lines.some((l) => l.label === "measured" && l.text === "server: the client left 1531 ms after the request arrived (response cancelled; request.signal abort at 1536 ms)"), part.lines.map((l) => l.text).join("\n"));
+  // One signal only: no second time.
+  const one = parseGhostRecord({ ...raw, goneSignals: { responseCancelled: 1531 } }) as GhostServer;
+  assert.ok(describeGhost([stop(one)], NO_PRICE, RETEST).parts[0]!.lines.some((l) => l.text === "server: the client left 1531 ms after the request arrived (response cancelled)"));
+  // Signal first, cancel later.
+  const sig = parseGhostRecord({ ...raw, clientGone: 700, goneVia: "request.signal abort", goneSignals: { requestSignal: 700, responseCancelled: 702 } }) as GhostServer;
+  assert.ok(describeGhost([stop(sig)], NO_PRICE, RETEST).parts[0]!.lines.some((l) => l.text === "server: the client left 700 ms after the request arrived (request.signal abort; response cancelled at 702 ms)"));
+});
+
 test("the overall score is the worse of the two experiments", () => {
   const r = describeGhost([stop(server(ABORTED)), leave(server(NATURAL))], NO_PRICE, RETEST);
   assert.equal(r.score, "poor");
