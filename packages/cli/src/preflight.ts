@@ -7,6 +7,9 @@
 // Not the CORS preflight (the browser's OPTIONS request), which is part of the browser's part.
 
 import type { CheckStatus } from "./types.js";
+// The reason when a server record has no AI call (Pre-Flight and Ghost Tokens say the same). A
+// platform binding (e.g. Workers AI's env.AI) isn't a fetch() call, so autoMarks can't see it.
+const NO_AI_CALL = "no AI call in the server record (needs autoMarks: true, with the model's host as an AI host). If your AI call uses a platform binding instead of fetch, auto-marks can't see it yet.";
 
 // PROVISIONAL, not yet calibrated on real apps.
 export const PREFLIGHT_GOOD_MS = 300;
@@ -99,7 +102,6 @@ interface Visit {
   overlap: boolean;
 }
 
-const NO_AI = "no AI call in the server record (needs autoMarks: true, with the model's host as an AI host)";
 const NO_TIMINGS = "when the AI call starts can't be seen without caliper-timings (--server-timings)";
 const label = (c: PfCall) => `${c.method} ${c.host}${c.path}`;
 const median = (xs: number[]) => {
@@ -111,7 +113,7 @@ const round = (v: number) => Math.round(v);
 
 function analyze(v: PreflightVisit): Visit | string {
   const ai = v.server.calls.filter((c) => c.ai).sort((a, b) => a.start - b.start)[0];
-  if (!ai) return NO_AI;
+  if (!ai) return NO_AI_CALL;
   const aiStart = ai.start;
   const seen = new Map<string, number>();
   const keyOf = (l: string) => {
@@ -201,7 +203,7 @@ export function describePreflight(input: PreflightInput, find: Finder, retest: s
 
   const analyzed = input.visits.map(analyze);
   const visits = analyzed.filter((v): v is Visit => typeof v !== "string");
-  if (!visits.length) return base("N/A", `N/A — ${analyzed.find((v): v is string => typeof v === "string") ?? NO_AI}`);
+  if (!visits.length) return base("N/A", `N/A — ${analyzed.find((v): v is string => typeof v === "string") ?? NO_AI_CALL}`);
   const withPf = visits.filter((v) => v.preflightMs !== null);
   if (!withPf.length) return base("N/A", "N/A — the browser's part (click → request sent) wasn't measured in any marked visit");
 

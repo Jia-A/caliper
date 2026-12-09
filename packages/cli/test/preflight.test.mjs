@@ -152,7 +152,7 @@ try {
   }
   {
     const { verdict } = await audit("noai", ["--server-timings", origin, "--server-runs", "1", "--repo", repo]);
-    check(verdict === "N/A — no AI call in the server record (needs autoMarks: true, with the model's host as an AI host)", `no AI call: N/A (got: ${verdict})`);
+    check(verdict === "N/A — no AI call in the server record (needs autoMarks: true, with the model's host as an AI host). If your AI call uses a platform binding instead of fetch, auto-marks can't see it yet.", `no AI call: N/A (got: ${verdict})`);
   }
   for (const [args, message] of [
     [["--repo", repo], "audit: --repo needs --server-timings (code pointers are for the calls the server recorded)."],

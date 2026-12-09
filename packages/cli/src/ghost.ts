@@ -5,6 +5,9 @@
 // Without caliper-timings the server side can't be seen: N/A, never a pass.
 
 import type { CheckStatus } from "./types.js";
+// The reason when a server record has no AI call (Pre-Flight and Ghost Tokens say the same). A
+// platform binding (e.g. Workers AI's env.AI) isn't a fetch() call, so autoMarks can't see it.
+const NO_AI_CALL = "no AI call in the server record (needs autoMarks: true, with the model's host as an AI host). If your AI call uses a platform binding instead of fetch, auto-marks can't see it yet.";
 
 // PROVISIONAL, not yet calibrated on real apps: the AI call aborted within GHOST_STOP_GOOD_MS of
 // the client leaving is good; running to its natural end, or on for more than GHOST_STOP_POOR_MS,
@@ -168,7 +171,7 @@ function scorePart(e: GhostExperiment): { score: Score; why: string } {
   if (e.server === null) return na(NO_TIMINGS);
   if (typeof e.server === "string") return na(`the server record couldn't be read: ${e.server}`);
   const { call: c, clientGone, waitedMs } = e.server;
-  if (!c) return na("no AI call in the server record (needs autoMarks: true, with the model's host as an AI host)");
+  if (!c) return na(NO_AI_CALL);
   const stopped = c.error !== undefined || c.cancelled !== undefined;
   const natural = !stopped && c.end !== undefined;
   const where = e.kind === "stop" ? "Stop" : "the page was left";

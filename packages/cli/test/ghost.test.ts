@@ -54,7 +54,7 @@ test("N/A whenever the server side can't be seen, never a pass", () => {
   assert.deepEqual(r.parts[1]!.lines[0], { text: "browser: not visible — Chrome reports nothing for a request once the page is left", label: null });
   const notCancelled = describeGhost([stop(null, { cancelledAfterMs: null, bytesAfterStop: 4200 })], NO_PRICE, RETEST);
   assert.deepEqual(notCancelled.parts[0]!.lines[0], { text: "browser: didn't cancel the AI request; 4200 bytes arrived after Stop", label: "measured" });
-  assert.equal(describeGhost([leave(server(null))], NO_PRICE, RETEST).parts[0]!.why, "no AI call in the server record (needs autoMarks: true, with the model's host as an AI host)");
+  assert.equal(describeGhost([leave(server(null))], NO_PRICE, RETEST).parts[0]!.why, "no AI call in the server record (needs autoMarks: true, with the model's host as an AI host). If your AI call uses a platform binding instead of fetch, auto-marks can't see it yet.");
   assert.equal(describeGhost([leave("HTTP 404")], NO_PRICE, RETEST).parts[0]!.why, "the server record couldn't be read: HTTP 404");
   const before = server(call({ end: 400, format: "openai-chat", textChars: 50 }));
   assert.equal(describeGhost([leave(before)], NO_PRICE, RETEST).parts[0]!.why, "the AI call finished 200 ms before the server saw the client leave");

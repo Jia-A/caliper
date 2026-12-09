@@ -96,7 +96,7 @@ test("N/A with the reason: no timings (browser facts still shown), no AI call, a
     { text: "browser: request sent → first byte: 900 ms", label: "measured" },
   ]);
   const noAi = describePreflight({ kind: "visits", visits: [visit(1, CALLS.filter((c) => !c.ai))] }, none, RETEST);
-  assert.equal(noAi.verdict, "N/A — no AI call in the server record (needs autoMarks: true, with the model's host as an AI host)");
+  assert.equal(noAi.verdict, "N/A — no AI call in the server record (needs autoMarks: true, with the model's host as an AI host). If your AI call uses a platform binding instead of fetch, auto-marks can't see it yet.");
   assert.equal(describePreflight({ kind: "unavailable", why: "pre-check: token rejected" }, none, RETEST).verdict, "N/A — pre-check: token rejected");
 });
 
