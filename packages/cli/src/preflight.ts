@@ -226,7 +226,7 @@ export function describePreflight(input: PreflightInput, find: Finder, retest: s
     ...(nets.length ? [{ text: `plus up to ${round(median(nets))} ms on the network (both ways, not split)`, label: "calculated" as const }] : []),
     { text: `time with some outgoing call: ${round(mid.coveredMs)} ms of ${round(mid.aiStart)} ms${mid.overlap ? " (calls overlap: not added up)" : ""}`, label: "calculated" },
     { text: `time with no outgoing call: ${round(idle)} ms — the server's own work (code, database clients that don't use fetch, reading responses)`, label: "calculated" },
-    ...(many ? [{ text: `the timeline and the gaps are marked visit ${mid.visit}'s (the median Pre-Flight Time)`, label: null }] : []),
+    ...(many ? [{ text: `${mid.calls.length ? "the timeline and the gaps are" : "the gaps are"} marked visit ${mid.visit}'s (the median Pre-Flight Time)`, label: null }] : []),
   ];
 
   // Items: per key, the median over the visits it was in; slowest first.
@@ -306,7 +306,8 @@ export function describePreflight(input: PreflightInput, find: Finder, retest: s
     coveredMs: round(mid.coveredMs),
     idleMs: round(idle),
     items,
-    timeline: { visit: mid.visit, aiStart: mid.aiStart, bars: mid.calls.map((c) => ({ label: c.label, from: c.from, to: c.to })) },
+    // No calls before the AI call: nothing to draw, so no timeline (and no heading for it).
+    timeline: mid.calls.length ? { visit: mid.visit, aiStart: mid.aiStart, bars: mid.calls.map((c) => ({ label: c.label, from: c.from, to: c.to })) } : null,
     thingsToCheck: things,
     fix: fixes[0] ?? null,
     readMore: links,

@@ -181,3 +181,15 @@ test("code pointers: no match says so; only the 3 slowest calls are searched", (
   assert.equal(searched, 3);
   assert.deepEqual(r.items[0]!.pointers, ["no match in the code searched (the URL may come from an env var or an SDK)"]);
 });
+
+test("nothing before the AI call: no timeline (no heading with no bars under it)", () => {
+  // As on a real Workers run: the AI call was the route's first call, 1 ms after arrival.
+  const calls = [call(1, "POST", "generativelanguage.googleapis.com", "/v1beta/models/m:streamGenerateContent", 1, 685, true)];
+  const r = describePreflight({ kind: "visits", visits: [visit(1, calls, { server: { calls, marks: new Map([["firstChunk", 687]]) } })] }, none, RETEST);
+  assert.equal(r.score, "good");
+  assert.deepEqual(r.items, []);
+  assert.equal(r.timeline, null);
+  const two = describePreflight({ kind: "visits", visits: [1, 2].map((n) => visit(n, calls, { server: { calls, marks: new Map([["firstChunk", 687]]) } })) }, none, RETEST);
+  assert.equal(two.timeline, null);
+  assert.ok(two.lines.some((l) => l.text === "the gaps are marked visit 1's (the median Pre-Flight Time)"), two.lines.map((l) => l.text).join("\n"));
+});
