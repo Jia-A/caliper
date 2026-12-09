@@ -57,8 +57,24 @@ test("N/A whenever the server side can't be seen, never a pass", () => {
   assert.equal(describeGhost([leave(server(null))], NO_PRICE, RETEST).parts[0]!.why, "no AI call in the server record (needs autoMarks: true, with the model's host as an AI host)");
   assert.equal(describeGhost([leave("HTTP 404")], NO_PRICE, RETEST).parts[0]!.why, "the server record couldn't be read: HTTP 404");
   const before = server(call({ end: 400, format: "openai-chat", textChars: 50 }));
-  assert.equal(describeGhost([leave(before)], NO_PRICE, RETEST).parts[0]!.why, "the AI call had already ended when the client left");
+  assert.equal(describeGhost([leave(before)], NO_PRICE, RETEST).parts[0]!.why, "the AI call finished 200 ms before the server saw the client leave");
   assert.equal(describeGhost([{ kind: "stop", skipped: "needs --stop <button text>", server: null }], NO_PRICE, RETEST).parts[0]!.why, "skipped: needs --stop <button text>");
+});
+
+test("a call cancelled just before the server saw the client leave: N/A, stated as measured, never 'already ended when the client left'", () => {
+  // As recorded on Cloudflare Workers (wrangler dev): the runtime cancelled the piped model body as the
+  // browser left, and request.signal fired 5 ms later. Which caused which isn't in the record.
+  const cancelled = server(call({ cancelled: 1531, bytes: 5284, format: "gemini", usage: { inputTokens: 19, outputTokens: 259 }, textChars: 1378 }), { clientGone: 1536 });
+  const part = describeGhost([stop(cancelled)], NO_PRICE, RETEST).parts[0]!;
+  assert.equal(part.score, "N/A");
+  assert.equal(part.why, "the AI call was cancelled 5 ms before the server saw the client leave; the record can't show whether leaving caused it");
+  // Same millisecond: still not "after".
+  const same = server(call({ cancelled: 1658, format: "gemini", textChars: 1158 }), { clientGone: 1658 });
+  assert.equal(describeGhost([leave(same)], NO_PRICE, RETEST).parts[0]!.why, "the AI call was cancelled 0 ms before the server saw the client leave; the record can't show whether leaving caused it");
+  const aborted = server(call({ error: "aborted", errorAt: 590, format: "openai-chat", textChars: 10 }));
+  assert.equal(describeGhost([leave(aborted)], NO_PRICE, RETEST).parts[0]!.why, "the AI call was aborted 10 ms before the server saw the client leave; the record can't show whether leaving caused it");
+  const noTime = server(call({ error: "body failed", format: "openai-chat", textChars: 10 }));
+  assert.equal(describeGhost([leave(noTime)], NO_PRICE, RETEST).parts[0]!.why, "the AI call's body had closed before the server saw the client leave");
 });
 
 test("the overall score is the worse of the two experiments", () => {

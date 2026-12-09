@@ -132,6 +132,19 @@ const NO_TIMINGS = "server-side generation can't be seen without caliper-timings
 const round6 = (v: number) => Number(v.toPrecision(6));
 export const money = (currency: string, v: number) => `${currency}${v >= 1 ? v.toFixed(2) : String(Number(v.toPrecision(2)))}`;
 
+// The call's body closed before the server noticed the client leave (no bytesAtGone). clientGone is
+// when the server noticed, not when the client left: a runtime may cancel the piped model body as
+// the client goes and fire request.signal a few ms later (seen on Cloudflare Workers), so this
+// says only the order the record shows, never that the call ended before the client left.
+function endedBeforeGone(c: GhostCall, clientGone: number): string {
+  const seen = "before the server saw the client leave";
+  if (c.end !== undefined && c.error === undefined && c.cancelled === undefined) return `the AI call finished ${clientGone - c.end} ms ${seen}`;
+  const at = c.cancelled ?? c.errorAt;
+  if (at === undefined) return `the AI call's body had closed ${seen}`;
+  const verb = c.cancelled !== undefined ? "was cancelled" : c.error === "aborted" ? "was aborted" : "failed";
+  return `the AI call ${verb} ${clientGone - at} ms ${seen}; the record can't show whether leaving caused it`;
+}
+
 function scorePart(e: GhostExperiment): { score: Score; why: string } {
   const na = (why: string) => ({ score: "N/A" as const, why });
   if (e.skipped) return na(`skipped: ${e.skipped}`);
@@ -148,7 +161,7 @@ function scorePart(e: GhostExperiment): { score: Score; why: string } {
     if (!stopped && waitedMs !== null) return stillOpen(waitedMs);
     return na("the AI call stopped, but the server didn't record the client leaving");
   }
-  if (c.bytesAtGone === undefined) return na("the AI call had already ended when the client left");
+  if (c.bytesAtGone === undefined) return na(endedBeforeGone(c, clientGone));
   if (natural) return { score: "poor", why: `the AI call ran to its natural end, ${c.endAfterGoneMs} ms after the client left` };
   if (stopped && c.endAfterGoneMs !== undefined) {
     const ms = c.endAfterGoneMs;
