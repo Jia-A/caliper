@@ -1,0 +1,11 @@
+{
+  "name": "caliper-fixture-workers-gemini",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --port 8790"
+  },
+  "devDependencies": {
+    "wrangler": "4.172.1"
+  }
+}
