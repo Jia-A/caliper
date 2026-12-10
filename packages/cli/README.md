@@ -57,6 +57,6 @@ Every audit that finishes writes `caliper-report.html` in the current directory.
 - [Flags reference](https://caliper-audit.vercel.app/docs/cli/flags)
 - [Upgrading](https://caliper-audit.vercel.app/docs/cli/upgrading)
 
-**Limits:** Chromium only · HTTP, not WebSockets · timings, not a diagnosis · Pre-Flight Time and Ghost Tokens need caliper-timings to see the AI call: a `fetch()` (autoMarks), Workers AI's `env.AI` (aiBindings, caliper-timings 0.7.1), or one the app labels with `run.aiCall()`. [Known limits](https://caliper-audit.vercel.app/docs/cli/known-limits)
+**Limits:** Chromium only · HTTP, not WebSockets · timings, not a diagnosis · Pre-Flight Time and Ghost Tokens need caliper-timings to see the AI call: a `fetch()` (autoMarks), Workers AI's `env.AI` (aiBindings, caliper-timings 0.7.1), or one the app labels with `run.aiCall()` · `--file` uploads through the page's own `<input type="file">` only, set before any `--step` (no drag-and-drop-only uploads, no frames). [Known limits](https://caliper-audit.vercel.app/docs/cli/known-limits)
 
 [How it was built](https://github.com/Jia-A/caliper#how-it-was-built) · MIT licensed.
