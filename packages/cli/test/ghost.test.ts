@@ -164,10 +164,11 @@ test("things to check follow the evidence, never 'the cause'; fix, read more and
   assert.deepEqual(route.readMore, [READ_MORE.aiSdk]);
   assert.equal(route.retest, RETEST);
 
-  const platform = describeGhost([stop(server(call({ end: 3200, format: "openai-chat", textChars: 10 }), { clientGone: null, goneVia: null, problems: ["client disconnect not confirmed on Workers: …"] }))], NO_PRICE, RETEST);
-  assert.equal(platform.thingsToCheck[0], "The browser cancelled the request, but the server never saw the client leave: the platform may not pass the disconnect on (on Cloudflare Workers: a compatibility date of 2026-11-17 or later, or enable_request_signal).");
+  const platform = describeGhost([stop(server(call({ end: 3200, format: "openai-chat", textChars: 10 }), { clientGone: null, goneVia: null, runtime: "workers", problems: [WORKERS_UNCONFIRMED] }))], NO_PRICE, RETEST);
+  assert.equal(platform.thingsToCheck[0], "The browser cancelled the request, but the server got no signal that the user left.");
+  assert.equal(platform.thingsToCheck.at(-1), COMPAT_LINE);
   assert.deepEqual(platform.readMore, [READ_MORE.workers]);
-  assert.ok(platform.parts[0]!.lines.some((l) => l.text === "server says: client disconnect not confirmed on Workers: …"));
+  assert.ok(platform.parts[0]!.lines.some((l) => l.text === `server says: ${WORKERS_UNCONFIRMED}`));
 
   const hides = describeGhost([stop(null, { cancelledAfterMs: null, bytesAfterStop: 4200 })], NO_PRICE, RETEST);
   assert.deepEqual(hides.thingsToCheck, ["The browser didn't cancel the AI request after Stop: the Stop button may only hide the text instead of aborting the request."]);
@@ -177,6 +178,42 @@ test("things to check follow the evidence, never 'the cause'; fix, read more and
   assert.deepEqual(fine.thingsToCheck, []);
   assert.equal(fine.fix, null);
   for (const r of [route, platform, hides, fine]) assert.ok(!JSON.stringify(r).toLowerCase().includes("the cause"));
+});
+
+const WORKERS_UNCONFIRMED = "client disconnect not confirmed on Workers: needs compatibility date 2026-11-17 or later, or enable_request_signal (pass requestSignal: true once it's on)";
+const COMPAT_LINE = "On Cloudflare Workers, request.signal needs a compatibility date of 2026-11-17 or later, or enable_request_signal; this app's server record says neither was confirmed.";
+
+test("no disconnect signal reached the server: say so plainly, list what to check, name no single reason", () => {
+  // As measured on a Workers route that reads the model's stream to its end before answering, with
+  // requestSignal: true: the page was left mid-read, no goneSignals, the call ran to its end.
+  const ranOn = server(call({ end: 9025, format: "workers-ai", usage: { inputTokens: 46, outputTokens: 282 }, textChars: 1500 }), { clientGone: null, goneVia: null, runtime: "workers" });
+  const r = describeGhost([leave(ranOn)], NO_PRICE, RETEST);
+  assert.deepEqual(r.thingsToCheck, [
+    "The page was left, but the server got no signal that the user left.",
+    "Is the answer collected on the server before it's sent? A runtime can cancel an answer streamed straight through when the user leaves; an answer collected first isn't cancelled that way.",
+    "Does the runtime fire request.signal for this kind of route?",
+    "Is the model call given an abort signal?",
+    "The record can't show which of these, if any, is why.",
+  ]);
+  assert.equal(r.fix, null, "no fix is named when the record can't tell which one it is");
+  assert.deepEqual(r.readMore, []);
+  const text = JSON.stringify(r);
+  assert.ok(!text.includes("compatibility date"), "Workers, but the app confirmed request.signal is on: the date isn't relevant");
+  assert.ok(!text.includes("may not pass the disconnect on"), "the old fixed recipe is gone");
+
+  // Not on Workers (no runtime in the record): never a Workers line, even with a Workers-like problem.
+  const elsewhere = describeGhost([leave(server(ranOn.call, { clientGone: null, goneVia: null, problems: [WORKERS_UNCONFIRMED] }))], NO_PRICE, RETEST);
+  assert.ok(!elsewhere.thingsToCheck.includes(COMPAT_LINE));
+  // Workers and the record says request.signal wasn't confirmed: the date is relevant.
+  const unconfirmed = describeGhost([leave(server(ranOn.call, { clientGone: null, goneVia: null, runtime: "workers", problems: [WORKERS_UNCONFIRMED] }))], NO_PRICE, RETEST);
+  assert.equal(unconfirmed.thingsToCheck.at(-1), COMPAT_LINE);
+  assert.deepEqual(unconfirmed.readMore, [READ_MORE.workers]);
+});
+
+test("parseGhostRecord keeps the record's runtime, only when it's one it knows", () => {
+  assert.equal((parseGhostRecord({ runtime: "workers" }) as GhostServer).runtime, "workers");
+  assert.equal((parseGhostRecord({ runtime: "deno" }) as GhostServer).runtime, undefined);
+  assert.equal((parseGhostRecord({}) as GhostServer).runtime, undefined);
 });
 
 test("the verdict line: score, why, tokens and cost", () => {
