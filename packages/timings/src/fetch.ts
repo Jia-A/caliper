@@ -30,6 +30,12 @@ export type StartOptions = FetchTimingsOptions & {
   // Cloudflare Workers, where it can't be checked: compatibility date 2026-11-17 or later, or the
   // enable_request_signal flag. Without it, a record with no clientGone says it wasn't confirmed.
   requestSignal?: boolean;
+  // Cloudflare Workers: the names of AI bindings in env to time (e.g. ["AI"] for env.AI), with env.
+  // Each binding's run() is patched once; it records only inside run.track() of a marked request,
+  // and every other call goes straight to the binding. Needs AsyncLocalStorage, like autoMarks;
+  // doesn't need autoMarks.
+  aiBindings?: readonly string[];
+  env?: unknown;
 };
 
 // GET /__caliper/timings/:id, checked in SPEC.md's order: the answer, or null for any other
@@ -46,7 +52,7 @@ export async function handle(request: Request, { token, store }: FetchTimingsOpt
 // A CaliperRun when the request carries a valid x-caliper-run and the right x-caliper-token,
 // otherwise null, and the request runs unmarked. A malformed id is ignored here; the endpoint
 // rejects it with 400 when Caliper asks for it. Marks are measured from this call. Never throws.
-export async function start(request: Request, { token, store, defer, autoMarks = false, aiHosts, asyncLocalStorage, requestSignal = false }: StartOptions): Promise<CaliperRun | null> {
+export async function start(request: Request, { token, store, defer, autoMarks = false, aiHosts, asyncLocalStorage, requestSignal = false, aiBindings, env }: StartOptions): Promise<CaliperRun | null> {
   try {
     const arrived = Date.now();
     const secret = token || undefined;
@@ -60,6 +66,7 @@ export async function start(request: Request, { token, store, defer, autoMarks =
       start: arrived,
       ...(defer && { defer }),
       ...(autoMarks && { autoMarks: { asyncLocalStorage: als, ...(aiHosts && { aiHosts }) } }),
+      ...(aiBindings && { aiBindings: { env, names: aiBindings, asyncLocalStorage: als } }),
     });
     watchDisconnect(run, request, requestSignal);
     return run;

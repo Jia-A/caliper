@@ -43,13 +43,23 @@ export type TimingRecord = {
 // error was an AbortError. bytesAtGone: an AI call whose body was still open when the client left:
 // bytes the app had read then. bytesAfterGone / endAfterGoneMs: once that body finished, was
 // cancelled or failed: the bytes read after the client left, and how long after it the body stopped.
+// kind: absent for a fetch() call (method, host, path); "binding" for a platform binding's run()
+// (binding: its name in env, model: the model id); "manual" for run.aiCall() (name: the app's).
+// resolved: binding/manual only, when the call's promise resolved; firstBytes: the first chunk the
+// app read (a non-streamed answer: when it resolved).
 export type CallRecord = {
   n: number;
-  method: string;
-  host: string;
-  path: string;
+  kind?: "binding" | "manual";
+  method?: string;
+  host?: string;
+  path?: string;
+  binding?: string;
+  model?: string;
+  name?: string;
   ai: boolean;
   start: number;
+  resolved?: number;
+  firstBytes?: number;
   headers?: number;
   status?: number;
   bodyTracked: boolean;

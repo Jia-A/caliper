@@ -1,4 +1,4 @@
-import { installAutoMarks, type AsyncLocalStorageClass, type AsyncLocalStorageLike, type BodyHandling, type CallHandle, type CallInfo, type CallSink } from "./autoMarks.ts";
+import { installAiBindings, installAutoMarks, useAls, type AsyncLocalStorageClass, type AsyncLocalStorageLike, type BodyHandling, type CallHandle, type CallInfo, type CallSink } from "./autoMarks.ts";
 import { isValidMarkName, isValidRole, isValidSource, type CallRecord, type PromptMessageSize, type PromptPartSize, type TimingRecord, type TimingStore } from "./protocol.ts";
 
 // Cloudflare documents navigator.userAgent === "Cloudflare-Workers" as the way
@@ -23,6 +23,10 @@ export type RunOptions = {
   // AsyncLocalStorage class (null when the runtime has none: nothing is then recorded, and the
   // record says why). aiHosts: more hosts to label "likely AI provider".
   autoMarks?: { asyncLocalStorage: AsyncLocalStorageClass | null; aiHosts?: readonly string[] };
+  // Time the run() calls of these AI platform bindings in env (Workers AI's env.AI) made inside
+  // run.track(): each binding object is patched once; calls outside a marked run go straight
+  // through. Works with or without autoMarks (fetch is patched only with autoMarks).
+  aiBindings?: { env: unknown; names: readonly unknown[]; asyncLocalStorage: AsyncLocalStorageClass | null };
 };
 
 const MAX_PROBLEMS = 20;
@@ -70,32 +74,55 @@ export class CaliperRun {
   #returned = false; // fetch adapter: finish() handed the response to the runtime
   #streamOver = false; // the body passed through watchFirstChunk ended
 
-  constructor(id: string, store: TimingStore, { start = Date.now(), defer = () => {}, autoMarks }: RunOptions = {}) {
+  constructor(id: string, store: TimingStore, { start = Date.now(), defer = () => {}, autoMarks, aiBindings }: RunOptions = {}) {
     this.id = id;
     this.#store = store;
     this.#start = start;
     this.#defer = defer;
-    if (autoMarks) this.#startAutoMarks(autoMarks);
+    const fetches = autoMarks ? this.#startAutoMarks(autoMarks) : false;
+    const bindings = aiBindings ? this.#startAiBindings(aiBindings) : [];
+    if (fetches || bindings.length) {
+      this.#calls = [];
+      this.#sink = { aiHosts: autoMarks?.aiHosts ?? [], fetches, bindings, begin: (info) => this.#beginCall(info), problem: (text) => this.#problem(text) };
+    }
   }
 
   // Patches fetch (once per process) now that a request has passed the token check. Never throws:
-  // when it can't, the record says so and no call is recorded.
-  #startAutoMarks({ asyncLocalStorage, aiHosts = [] }: NonNullable<RunOptions["autoMarks"]>) {
+  // when it can't, the record says so and no call is recorded. true when fetch is timed.
+  #startAutoMarks({ asyncLocalStorage }: NonNullable<RunOptions["autoMarks"]>): boolean {
     try {
       if (!asyncLocalStorage) {
         this.#problem("autoMarks off: AsyncLocalStorage isn't available here (pass asyncLocalStorage, or on Workers enable nodejs_als)");
-        return;
+        return false;
       }
       const als = installAutoMarks(asyncLocalStorage);
       if (!als) {
         this.#problem("autoMarks off: there's no global fetch to time");
-        return;
+        return false;
       }
       this.#als = als;
-      this.#calls = [];
-      this.#sink = { aiHosts, begin: (info) => this.#beginCall(info), problem: (text) => this.#problem(text) };
+      return true;
     } catch {
       this.#problem("autoMarks off: fetch couldn't be patched on this runtime");
+      return false;
+    }
+  }
+
+  // Patches each named binding (once per binding object). The names whose calls are timed; never throws.
+  #startAiBindings({ env, names, asyncLocalStorage }: NonNullable<RunOptions["aiBindings"]>): string[] {
+    try {
+      if (!Array.isArray(names) || names.length === 0) return [];
+      if (!asyncLocalStorage) {
+        this.#problem("aiBindings off: AsyncLocalStorage isn't available here (pass asyncLocalStorage, or on Workers enable nodejs_als)");
+        return [];
+      }
+      this.#als = useAls(asyncLocalStorage);
+      const { wrapped, problems } = installAiBindings(env, names);
+      for (const p of problems) this.#problem(p);
+      return wrapped;
+    } catch {
+      this.#problem("aiBindings off: the bindings couldn't be patched on this runtime");
+      return [];
     }
   }
 
@@ -119,7 +146,7 @@ export class CaliperRun {
 
   // Marks callNStart now; the handle fills in the rest. callN is sent → headers received;
   // callNBody (AI calls whose body is tracked) is headers → body finished or cancelled.
-  #beginCall({ method, host, path, ai }: CallInfo): CallHandle | null {
+  #beginCall(info: CallInfo): CallHandle | null {
     const calls = this.#calls;
     if (!calls) return null;
     if (calls.length >= MAX_CALLS) {
@@ -128,7 +155,11 @@ export class CaliperRun {
     }
     const n = calls.length + 1;
     const at = () => Date.now() - this.#start;
-    const call: CallRecord = { n, method, host, path, ai, start: at(), bodyTracked: false };
+    const ai = info.kind === undefined ? info.ai : true;
+    const call: CallRecord =
+      info.kind === "binding" ? { n, kind: "binding", binding: info.binding, model: info.model, ai, start: at(), bodyTracked: false }
+      : info.kind === "manual" ? { n, kind: "manual", name: info.name, ai, start: at(), bodyTracked: false }
+      : { n, method: info.method, host: info.host, path: info.path, ai, start: at(), bodyTracked: false };
     calls.push(call);
     this.#autoMark(`call${n}Start`, call.start);
     let tooBig = false;
@@ -155,6 +186,27 @@ export class CaliperRun {
         }
         this.#callChanged();
       },
+      resolved: (body) => {
+        call.resolved = at();
+        this.#autoMark(`call${n}End`, call.resolved);
+        if (body === "whole") {
+          call.firstBytes = call.end = call.resolved;
+        } else if (body === "tracked" || body === "empty") {
+          call.bodyTracked = true;
+          call.bytes = 0;
+          this.#autoMark(`call${n}BodyStart`, call.resolved);
+          if (body === "empty") {
+            call.end = call.resolved;
+            this.#autoMark(`call${n}BodyEnd`, call.end);
+          }
+        } else {
+          this.#problem(`call ${n}: result not tracked (it couldn't be wrapped)`);
+        }
+        this.#callChanged();
+      },
+      firstChunk: () => {
+        if (call.kind !== undefined && call.firstBytes === undefined) call.firstBytes = at();
+      },
       bytes: (count: number) => {
         call.bytes = (call.bytes ?? 0) + count;
       },
@@ -168,9 +220,12 @@ export class CaliperRun {
         call.textChars = (call.textChars ?? 0) + chars;
         if (this.#clientGone !== null) call.textCharsAfterGone = (call.textCharsAfterGone ?? 0) + chars;
       },
-      usage: (inputTokens, outputTokens) => {
+      usage: (inputTokens, outputTokens, add) => {
         if (tooBig) return;
-        call.usage = { ...call.usage, ...(inputTokens !== undefined && { inputTokens }), ...(outputTokens !== undefined && { outputTokens }) };
+        const plus = (prev: number | undefined, v: number | undefined) => (v === undefined ? undefined : add ? (prev ?? 0) + v : v);
+        const i = plus(call.usage?.inputTokens, inputTokens);
+        const o = plus(call.usage?.outputTokens, outputTokens);
+        call.usage = { ...call.usage, ...(i !== undefined && { inputTokens: i }), ...(o !== undefined && { outputTokens: o }) };
       },
       eventTooBig: () => {
         tooBig = true;
