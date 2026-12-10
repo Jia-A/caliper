@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { findInRepo } from "../src/codesearch.ts";
+import { parseServerRecord } from "../src/serverblock.ts";
 import { describePreflight, MDN_PROMISE_ALL, PREFLIGHT_GOOD_MS, PREFLIGHT_POOR_MS, type PreflightVisit } from "../src/preflight.ts";
 
 const RETEST = "caliper audit http://localhost:3000 --measure Generate --output '#out' --server-timings http://localhost:3000";
@@ -96,7 +97,7 @@ test("N/A with the reason: no timings (browser facts still shown), no AI call, a
     { text: "browser: request sent → first byte: 900 ms", label: "measured" },
   ]);
   const noAi = describePreflight({ kind: "visits", visits: [visit(1, CALLS.filter((c) => !c.ai))] }, none, RETEST);
-  assert.equal(noAi.verdict, "N/A — no AI call in the server record (needs autoMarks: true, with the model's host as an AI host). If your AI call uses a platform binding instead of fetch, auto-marks can't see it yet.");
+  assert.equal(noAi.verdict, "N/A — no AI call in the server record (needs autoMarks: true with the model's host as an AI host, aiBindings for a platform binding such as Workers AI's env.AI, or run.aiCall()).");
   assert.equal(describePreflight({ kind: "unavailable", why: "pre-check: token rejected" }, none, RETEST).verdict, "N/A — pre-check: token rejected");
 });
 
@@ -192,4 +193,23 @@ test("nothing before the AI call: no timeline (no heading with no bars under it)
   const two = describePreflight({ kind: "visits", visits: [1, 2].map((n) => visit(n, calls, { server: { calls, marks: new Map([["firstChunk", 687]]) } })) }, none, RETEST);
   assert.equal(two.timeline, null);
   assert.ok(two.lines.some((l) => l.text === "the gaps are marked visit 1's (the median Pre-Flight Time)"), two.lines.map((l) => l.text).join("\n"));
+});
+
+test("a binding or aiCall entry is the AI call, exactly like an AI fetch: Pre-Flight ends at its start", () => {
+  const records = [
+    { kind: "binding", binding: "AI", model: "@cf/vendor/model", ai: true },
+    { kind: "manual", name: "draftReply", ai: true },
+  ];
+  for (const extra of records) {
+    const raw = { id: "run1", status: 200, marks: { firstChunk: 1000 }, calls: [...CALLS.slice(0, 3), { n: 4, start: 500, resolved: 700, bodyTracked: true, ...extra }] };
+    const parsed = parseServerRecord(raw, "run1");
+    assert.ok(typeof parsed !== "string");
+    assert.equal(parsed.calls.length, 4, "the entry isn't dropped for having no method, host or path");
+    const r = describePreflight({ kind: "visits", visits: [visit(1, parsed.calls, { server: { calls: parsed.calls, marks: parsed.at } })] }, none, RETEST);
+    assert.equal(r.preflightMs, 520);
+    assert.deepEqual(r.items.map((i) => i.label), ["GET 127.0.0.1:9001/flags", "GET 127.0.0.1:9001/v1/profile", "GET 127.0.0.1:9001/api/session"]);
+  }
+  const p = parseServerRecord({ id: "r", marks: {}, calls: [{ n: 1, kind: "binding", binding: "AI", model: "@cf/v/m", ai: true, start: 3 }, { n: 2, kind: "manual", name: "model", ai: true, start: 4 }, { n: 3, kind: "binding", ai: true, start: 5 }] }, "r");
+  assert.ok(typeof p !== "string");
+  assert.deepEqual(p.calls.map((c) => c.label), ["env.AI.run(@cf/v/m)", 'aiCall("model")'], "a binding entry with no binding or model name is left out");
 });

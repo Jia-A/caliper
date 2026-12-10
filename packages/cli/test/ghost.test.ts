@@ -54,7 +54,7 @@ test("N/A whenever the server side can't be seen, never a pass", () => {
   assert.deepEqual(r.parts[1]!.lines[0], { text: "browser: not visible — Chrome reports nothing for a request once the page is left", label: null });
   const notCancelled = describeGhost([stop(null, { cancelledAfterMs: null, bytesAfterStop: 4200 })], NO_PRICE, RETEST);
   assert.deepEqual(notCancelled.parts[0]!.lines[0], { text: "browser: didn't cancel the AI request; 4200 bytes arrived after Stop", label: "measured" });
-  assert.equal(describeGhost([leave(server(null))], NO_PRICE, RETEST).parts[0]!.why, "no AI call in the server record (needs autoMarks: true, with the model's host as an AI host). If your AI call uses a platform binding instead of fetch, auto-marks can't see it yet.");
+  assert.equal(describeGhost([leave(server(null))], NO_PRICE, RETEST).parts[0]!.why, "no AI call in the server record (needs autoMarks: true with the model's host as an AI host, aiBindings for a platform binding such as Workers AI's env.AI, or run.aiCall()).");
   assert.equal(describeGhost([leave("HTTP 404")], NO_PRICE, RETEST).parts[0]!.why, "the server record couldn't be read: HTTP 404");
   const before = server(call({ end: 400, format: "openai-chat", textChars: 50 }));
   assert.equal(describeGhost([leave(before)], NO_PRICE, RETEST).parts[0]!.why, "the AI call finished 200 ms before the server saw the client leave");
@@ -216,4 +216,18 @@ test("parseGhostRecord: the server record's clientGone and its first AI call, nu
   assert.equal(parseGhostRecord({ id: "x", marks: {} }).toString(), "[object Object]");
   assert.equal((parseGhostRecord({ id: "x", marks: {} }) as GhostServer).call, null);
   assert.equal(parseGhostRecord("nope"), "the record isn't an object");
+});
+
+test("a binding call (Workers AI's env.AI) is read as the AI call, exactly like an AI fetch", () => {
+  const raw = { id: "x", marks: {}, clientGone: 600, goneVia: "response cancelled", calls: [{ n: 1, kind: "binding", binding: "AI", model: "@cf/v/m", ai: true, start: 5, resolved: 90, firstBytes: 120, bodyTracked: true, bytes: 4000, cancelled: 610, bytesAtGone: 900, bytesAfterGone: 0, endAfterGoneMs: 10, format: "workers-ai", usage: { inputTokens: 36, outputTokens: 7 }, textChars: 30, textCharsAfterGone: 0 }] };
+  const parsed = parseGhostRecord(raw);
+  assert.ok(typeof parsed !== "string");
+  assert.deepEqual({ cancelled: parsed.call?.cancelled, bytesAtGone: parsed.call?.bytesAtGone, format: parsed.call?.format, usage: parsed.call?.usage }, { cancelled: 610, bytesAtGone: 900, format: "workers-ai", usage: { inputTokens: 36, outputTokens: 7 } });
+  const r = describeGhost([stop(parsed)], NO_PRICE, RETEST);
+  assert.equal(r.score, "good");
+});
+
+test("no AI call: the reason names all three ways to label one", () => {
+  const r = describeGhost([stop(server(null))], NO_PRICE, RETEST);
+  assert.match(r.verdict, /no AI call in the server record \(needs autoMarks: true with the model's host as an AI host, aiBindings for a platform binding such as Workers AI's env\.AI, or run\.aiCall\(\)\)/);
 });
