@@ -35,8 +35,20 @@ One audit per route, `--runs 1 --server-runs 1` (plus `--stop --ghost-tokens` on
 | Route | Pre-Flight | Ghost Tokens | Marked visit's call (ms after arrival) |
 |---|---|---|---|
 | `/stream` | good, 24 ms | good: Stop and leave, the binding's stream cancelled 0 ms after the client left (`response cancelled`), 0 bytes after | resolved 676, first bytes 1180, end 9958; 134,372 bytes; usage 46 in / 300 out |
-| `/buffered` | good, 4 ms | poor: leaving, the call ran to its natural end (300 output tokens) and the server never saw the client leave; Stop not tested (doesn't stream) | resolved 333, first bytes 790, end 8818; usage 46 / 297 |
+| `/buffered` | good, 4 ms | not a valid test (see below); Stop not tested (doesn't stream) | resolved 333, first bytes 790, end 8818; usage 46 / 297 |
 | `/once` | good, 3 ms | not run | resolved = end = 7721; usage 46 / 267 (whole answer, no bytes) |
 
-On `/buffered`, `request.signal` never fired while the route was still reading the binding's stream, before it
-returned a response (1 leave run), with compatibility date 2026-11-17 and `requestSignal: true`.
+On `/buffered`, Ghost Tokens' walk-away run tested nothing: it leaves 500 ms after the first word, and this
+route's first word only arrives once the whole answer has been read and sent (first word at 8583 ms; the
+request ended 200 OK at 8759 ms). So the client left after the response had ended.
+
+Checked again by leaving mid-read (a script, not `caliper audit`: Chromium clicks Ask, then goes to
+`about:blank` 2078 ms later, while the route is still reading the binding's stream), 2 runs:
+
+| Run | Marked | Server saw the client leave? | The binding call |
+|---|---|---|---|
+| 1 | no (the script sent no token) | no record | the request ran on to 9513 ms and answered 200 |
+| 2 | yes | no: no `clientGone`, no `goneSignals` (neither `request.signal` nor a response cancel) | first bytes 1570, ran to its end at 9025; usage 46 / 282 |
+
+So on this route, with compatibility date 2026-11-17 and `requestSignal: true`, no disconnect signal reached
+the server while it was still reading the answer (1 marked run). Why isn't known.
