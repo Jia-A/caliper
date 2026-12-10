@@ -256,8 +256,8 @@ function describePart(e: GhostExperiment, prices: Prices): GhostPart {
       }
       if (prices.in !== null && prices.out !== null && u?.inputTokens !== undefined && u.outputTokens !== undefined) {
         const whole = round6((u.inputTokens * prices.in + u.outputTokens * prices.out) / 1e6);
-        // A stopped call's usage is a running count (Gemini sends one with every event): what was
-        // counted before it stopped, not a whole answer.
+        // A stopped call's usage is what was counted before it stopped (Gemini's running count, or
+        // Workers AI's deltas summed with no final total), not a whole answer.
         const stoppedEarly = c.cancelled !== undefined || c.error !== undefined;
         lines.push({
           text: stoppedEarly
@@ -340,7 +340,7 @@ export function describeGhost(experiments: GhostExperiment[], prices: Prices, re
     : null;
   const footnotes = [
     `Scale (provisional, not yet calibrated on real apps): good = the AI call was aborted within ${GHOST_STOP_GOOD_MS} ms of the client leaving; poor = it ran to its natural end or kept going over ${GHOST_STOP_POOR_MS} ms; needs work = in between.`,
-    `Ghost tokens are an estimate: a provider's usage is sent at the end of a call, or as a running count with every event (Gemini), so the tokens after the client left are the call's usage split by the share of text (or of bytes) that arrived after it, or characters ÷ ${CHARS_PER_TOKEN} (provisional) without usage. Tokens the provider generated but never sent can't be seen.`,
+    `Ghost tokens are an estimate: a provider's usage arrives at the end of a call, as a running count with every event (Gemini), or as per-chunk deltas that are summed, with a final total (Workers AI), so the tokens after the client left are the call's usage split by the share of text (or of bytes) that arrived after it, or characters ÷ ${CHARS_PER_TOKEN} (provisional) without usage. Tokens the provider generated but never sent can't be seen.`,
     `"Stop" clicks the --stop button and "left the page (navigated away)" sends the tab to about:blank, each ${GHOST_LEAVE_AFTER_MS} ms after the first word.`,
     ...(whatIf ? ["What-if (estimate): per 1,000 answers, if 5%, 10% or 20% of them are abandoned at the same point as in this test."] : []),
   ];

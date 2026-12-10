@@ -9,6 +9,7 @@
 ### Changed
 
 - **The "no AI call" reason** now names all three ways to give caliper-timings the AI call: autoMarks with the model's host as an AI host, `aiBindings`, or `run.aiCall()`.
+- **Ghost Tokens' footnote** says how usage arrives: at the end of a call, as a running count with every event (Gemini), or as per-chunk deltas that are summed, with a final total (Workers AI). Tested with `npm run test:ghost`.
 - **Ghost Tokens' advice when no disconnect signal reached the server** follows what was measured, not a fixed recipe. It says "the server got no signal that the user left" and lists what to check: whether the answer is collected on the server before it's sent, whether the runtime fires `request.signal` for this kind of route, and whether the model call is given an abort signal. It names no single reason and no fix. The Workers compatibility date is listed only when the server record shows Workers and says `request.signal` wasn't confirmed (the app didn't pass `requestSignal: true`). Found on a real Workers AI run: on a route that read the model's stream to its end before answering, with the compatibility date already set, the page was left mid-read and neither `request.signal` nor a response cancel reached the server (1 marked run; an unmarked run also ran 7 s past the leave). Tested with `npm run test:ghost`.
 
 ## 0.7.0 — 2026-12-10

@@ -231,7 +231,7 @@ test("a stopped call's usage (a running count, as Gemini sends) is priced as wha
   assert.ok(describeGhost([leave(aborted)], { in: 1, out: 1, currency: "$" }, RETEST).parts[0]!.lines.some((l) => l.text.startsWith("the usage the provider reported before the call stopped cost")));
   const { footnotes } = describeGhost([stop(stopped)], NO_PRICE, RETEST);
   assert.ok(!footnotes.some((f) => f.includes("once per call")), "Gemini sends a running count, not once per call");
-  assert.ok(footnotes.some((f) => f.startsWith("Ghost tokens are an estimate: a provider's usage is sent at the end of a call, or as a running count with every event (Gemini),")));
+  assert.ok(footnotes.some((f) => f.startsWith("Ghost tokens are an estimate: a provider's usage arrives at the end of a call, as a running count with every event (Gemini), or as per-chunk deltas that are summed, with a final total (Workers AI),")), footnotes.join("\n"));
 });
 
 test("footnotes: the provisional scale and how tokens are estimated", () => {
