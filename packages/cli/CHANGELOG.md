@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Pre-Flight Time and Ghost Tokens read binding and aiCall entries as the AI call** (caliper-timings 0.7.1: `kind: "binding"` from `aiBindings`, Workers AI's `env.AI`; `kind: "manual"` from `run.aiCall()`), exactly like an AI `fetch()`. They're shown as `env.AI.run(<model>)` and `aiCall("<name>")`. Tested with `npm run test:preflight` and `npm run test:ghost`.
+
+### Changed
+
+- **The "no AI call" reason** now names all three ways to give caliper-timings the AI call: autoMarks with the model's host as an AI host, `aiBindings`, or `run.aiCall()`.
+
 ## 0.7.0 — 2026-12-10
 
 ### Changed

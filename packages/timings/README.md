@@ -40,6 +40,7 @@ Put the same value in both places: the server's environment, as `CALIPER_TOKEN`,
 | Each prompt message's role and size in UTF-8 bytes | A role that could be text: anything but a lowercase name is stored as `?` |
 | Problems it hit (a bad mark name, an unreadable message), by number only | Anything for a request Caliper didn't mark |
 | With `autoMarks: true`: each outgoing `fetch()` call's method, host, path, status and times, and for likely AI providers the body's bytes and when it finished or was cancelled | Headers, bodies, cookies, query strings, or secret-looking path segments of those calls |
+| With `aiBindings` (Workers AI's `env.AI`) or `run.aiCall()`: the binding's name and model id, or your label, and the call's times, bytes and token counts | The inputs, the answer's text, or a model id that isn't a plain name |
 
 ## Docs
 
@@ -51,6 +52,6 @@ Put the same value in both places: the server's environment, as `CALIPER_TOKEN`,
 - [Cloudflare Workers](https://caliper-audit.vercel.app/docs/timings/cloudflare-workers)
 - [Privacy](https://caliper-audit.vercel.app/docs/timings/privacy)
 
-**Limits:** autoMarks see `fetch()` only, not platform bindings yet (Workers AI's `env.AI`, service bindings, D1/KV). See [Known limits](https://caliper-audit.vercel.app/docs/timings/known-limits).
+**Limits:** autoMarks see `fetch()` only; `aiBindings` times only AI bindings' `run()` (not service bindings, D1/KV), and hands back a streamed answer as an equivalent stream, not the same object. Label any other AI call with `run.aiCall()`. See [Known limits](https://caliper-audit.vercel.app/docs/timings/known-limits).
 
 [How it was built](https://github.com/Jia-A/caliper#how-it-was-built) · MIT licensed.

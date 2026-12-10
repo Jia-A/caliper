@@ -72,7 +72,7 @@ A mark is a name and the number of milliseconds since the server's route receive
 | `marks` | name → ms, as above; may be empty |
 | `runtime` | optional, see below |
 | `prompt` | optional, added in caliper-timings 0.2.0: the sizes of the prompt's messages, see [Prompt sizes](#prompt-sizes). Leave it out when the app didn't report a prompt. |
-| `calls` | optional, added with autoMarks: the outgoing `fetch()` calls the request made, see [Calls](#calls). Leave it out when there were none or autoMarks is off. |
+| `calls` | optional, added with autoMarks: the outgoing `fetch()` calls the request made, and (0.7.1) AI binding calls and the app's own `aiCall()`, see [Calls](#calls). Leave it out when there were none or none was timed. |
 | `clientGone`, `goneVia`, `goneSignals` | optional: the client left before the response finished, see [Client disconnect](#client-disconnect). Leave them out when it didn't, or when it couldn't be detected. |
 | `problems` | optional: a list of strings, in words, saying what the implementation skipped or couldn't do for this request. The reference writes `mark name "db-start" rejected — use a letter, then up to 63 letters, digits or _ (e.g. dbStart)`, keeps each one once and at most 20, then adds one line saying more were dropped. Leave the field out when there's nothing to report. Caliper prints each one as given, with control characters escaped and anything past 200 characters cut. A `problems` that isn't a list of strings makes Caliper reject the record. |
 
@@ -114,14 +114,34 @@ With autoMarks on (an option of the reference implementation), the server times 
 - **Saving:** a record already saved (at the first chunk of a streamed reply) is saved again when a call changes, at most every 250 ms, and once more when the response ends.
 - **Never the app's calls to its own store:** the reference's Upstash store calls bypass autoMarks.
 
+#### Binding calls and the app's own AI call
+
+Two more kinds of entry (caliper-timings 0.7.1), both `ai: true` (readers treat them as the AI call exactly like an AI `fetch()`), with no `method`, `host` or `path`:
+
+```json
+{ "n": 1, "kind": "binding", "binding": "AI", "model": "@cf/ibm-granite/granite-4.0-h-micro", "ai": true,
+  "start": 5, "resolved": 961, "firstBytes": 1347, "end": 1578, "bodyTracked": true, "bytes": 5441,
+  "format": "workers-ai", "usage": { "inputTokens": 36, "outputTokens": 10 }, "textChars": 34 }
+```
+
+- **`kind: "binding"`**: a platform binding's `run(model, inputs, options?)`, with the reference's `aiBindings` option (e.g. `["AI"]` for Workers AI's `env.AI`). `binding` is its name in `env`; `model` the model id the app passed, when it's a plain name (letters, digits, `@ . _ : / + -`, up to 128), with a secret-looking piece `:redacted` as in paths, else `"?"`.
+- **`kind: "manual"`**: the app's own AI call, `run.aiCall(name, fn)`. `name` is the app's (a mark name), or `"?"` when it isn't one (`problems` says so).
+- **Times:** `start`: the call was made. `resolved`: its promise resolved (`call<n>End`). `firstBytes`: the first chunk the app read. `end` / `cancelled` / `error` with `errorAt` as for `fetch()` (`"request failed"` is the call itself failing, `"body failed"` the stream failing after). A whole answer (not a stream) has `firstBytes` and `end` equal to `resolved`, and no `bytes`.
+- **A stream** (`ReadableStream`) is tracked like an AI body: `bodyTracked`, `bytes`, `bytesAtGone` and the rest, read only as the app reads. The reference hands the app **an equivalent stream, not the same object** (measured on `wrangler dev`: a runtime reads a stream given to `new Response()` internally, so the same object couldn't be observed): same chunks, chunk boundaries and errors, a byte stream stays a byte stream, and a cancel goes straight to the original with its reason. A `Response` and an async iterable come back as the same object, with their body or iteration timed.
+- **Calls outside a marked request** go straight to the binding: the same result object, nothing else done.
+
+Token numbers, `format: "workers-ai"`: told apart by `usage.neurons`, or an event with a `response` string and no `choices`. Text: `choices[].delta.content` (or `message.content` in a whole answer), or `response` in an event with no `choices`. Measured on `@cf/ibm-granite/granite-4.0-h-micro` (2026-12-10): every streamed chunk's `usage` is **that chunk's own share** (prompt 36 on the first, completion 1 per token after), not a running count, so they're added up; the last event, `{ "response": "", "usage": … }`, holds the totals, which replace the sum. A call stopped early shows the tokens up to where it stopped.
+
 #### Known limits
 
-- **Token numbers come from the providers' documented event shapes**; only Gemini's was checked against the real provider (`gemini-3.5-flash-lite`, 2026-12-09: format, usage and text characters). A format Caliper doesn't know is bytes only.
+- **Token numbers come from the providers' documented event shapes**; only Gemini's (`gemini-3.5-flash-lite`, 2026-12-09) and Workers AI's (`@cf/ibm-granite/granite-4.0-h-micro`, 2026-12-10) were checked against the real service. A format Caliper doesn't know is bytes only. Workers AI models that stream `{ "response": … }` per chunk weren't seen (the one tried was deprecated); their text counts, their usage rule is unchecked.
 - **Redaction misses a lower-case-only token under 32 characters**, such as a 25-character lower-case API key: it can't be told apart from an id like a cuid, so it's kept. Redacting it would also hide every cuid.
 - Only `fetch()` calls are recorded: not `pg`, Prisma, `node:http` or raw sockets.
-- **Platform bindings aren't `fetch()` calls**, so they aren't recorded yet: e.g. Workers AI's `env.AI.run()` (checked: it never passes through `globalThis.fetch`), service bindings, D1, KV. `run.mark()` records plain marks only; nothing labels a call as the AI call, so Caliper's Pre-Flight Time and Ghost Tokens say no AI call was found.
+- **Platform bindings aren't `fetch()` calls** (Workers AI's `env.AI.run()` never passes through `globalThis.fetch`, checked). Only AI bindings named in `aiBindings`, and only their `run()`, are recorded; service bindings, D1 and KV aren't. Anything else can be labelled with `run.aiCall()`.
+- **aiBindings patches the binding object** (once, on the object itself; `env` is one object shared by every request on Workers, measured), so a call records only inside `run.track()` of a run that named it. A binding that can't be patched (frozen) is left alone, and `problems` says so.
+- **A streamed binding or aiCall result comes back as an equivalent stream, not the same object** (see above). An async iterable's chunks aren't read for token numbers, and its `bytes` count only byte and string chunks.
 - Without AsyncLocalStorage nothing is recorded, and `problems` says so.
-- Cloudflare Workers: run locally only (`wrangler dev` 4.172.1, `nodejs_als`, compatibility date 2026-11-17, `request.signal` and response cancel both seen), not deployed and not with `nodejs_compat`. Not yet tested: Next.js patching `fetch` after the reference has. Next.js patching first was tested once.
+- Cloudflare Workers: run locally only (`wrangler dev` 4.172.1, `nodejs_als`, compatibility date 2026-11-17, `request.signal` and response cancel both seen), not deployed and not with `nodejs_compat`. `aiBindings` was run there against the real Workers AI binding (remote), `@cf/ibm-granite/granite-4.0-h-micro` only: a stream returned straight, a stream read to its end on the server first, and a whole answer. On a route still reading the binding's stream before it returned a response, `request.signal` didn't fire when the page was left (1 run), so no `clientGone` was recorded. Not yet tested: Next.js patching `fetch` after the reference has. Next.js patching first was tested once.
 
 ### Client disconnect
 
