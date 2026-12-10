@@ -9,14 +9,22 @@
 //   openai-responses  Responses API: response.output_text.delta; response.completed → response.usage
 //   anthropic         Messages: content_block_delta text_delta; message_start / message_delta usage
 //   gemini            streamGenerateContent?alt=sse: candidates[].content.parts[].text; usageMetadata
-// Event shapes are from the providers' documented formats; not yet checked against real providers.
+//   workers-ai        Cloudflare Workers AI (the env.AI binding's stream): told apart by usage.neurons,
+//                     or an event with a `response` string and no choices. Text: choices[].delta.content,
+//                     or `response` in an event with no choices. Measured (granite-4.0-h-micro, one call,
+//                     2026-12-10): every chunk's usage is a delta (prompt 36 on the first, completion 1 per
+//                     token after), so they're added up; the last event, { response: "", usage }, holds
+//                     the totals and replaces the sum.
+// Event shapes are from the providers' documented formats; Gemini and Workers AI also checked against
+// the real service.
 
-export type StreamFormat = "openai-chat" | "openai-responses" | "anthropic" | "gemini" | "unknown";
+export type StreamFormat = "openai-chat" | "openai-responses" | "anthropic" | "gemini" | "workers-ai" | "unknown";
 
 export interface EventSink {
   format(format: StreamFormat): void;
   text(chars: number): void;
-  usage(inputTokens: number | undefined, outputTokens: number | undefined): void;
+  // add: the numbers are this event's own share, added to what came before; otherwise they replace it.
+  usage(inputTokens: number | undefined, outputTokens: number | undefined, add?: boolean): void;
   tooBig(): void;
 }
 
@@ -29,6 +37,28 @@ const count = (s: string) => {
   return n;
 };
 const tokens = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
+
+const isObject = (v: unknown): v is Record<string, any> => typeof v === "object" && v !== null;
+const isWorkersAi = (o: Record<string, any>) => (isObject(o.usage) && typeof o.usage.neurons === "number") || (typeof o.response === "string" && !Array.isArray(o.choices));
+
+// Workers AI: a streamed event (deltas in choices; or the totals event) or a whole non-streamed answer.
+function readWorkersAi(o: Record<string, any>, sink: EventSink, streamed: boolean) {
+  const choices = Array.isArray(o.choices) ? o.choices : null;
+  for (const c of choices ?? []) {
+    const content = c?.delta?.content ?? c?.message?.content;
+    if (typeof content === "string") sink.text(count(content));
+  }
+  if (!choices && typeof o.response === "string") sink.text(count(o.response));
+  if (isObject(o.usage)) sink.usage(tokens(o.usage.prompt_tokens), tokens(o.usage.completion_tokens), streamed && choices !== null); // a chunk: a delta
+}
+
+// A non-streamed answer object (a binding's result): its numbers when it's a known format; false when it isn't.
+export function readResult(result: unknown, sink: EventSink): boolean {
+  if (!isObject(result) || !isWorkersAi(result)) return false;
+  sink.format("workers-ai");
+  readWorkersAi(result, sink, false);
+  return true;
+}
 
 export function eventReader(sink: EventSink): { push(chunk: Uint8Array): void; end(): void } {
   const decoder = new TextDecoder();
@@ -53,6 +83,10 @@ export function eventReader(sink: EventSink): { push(chunk: Uint8Array): void; e
   const read = (event: unknown) => {
     if (typeof event !== "object" || event === null) return;
     const o = event as Record<string, any>;
+    if (format === "workers-ai" || isWorkersAi(o)) {
+      if (as("workers-ai")) readWorkersAi(o, sink, true);
+      return;
+    }
     if (Array.isArray(o.choices) || (typeof o.usage === "object" && o.usage !== null && "completion_tokens" in o.usage)) {
       if (!as("openai-chat")) return;
       for (const c of Array.isArray(o.choices) ? o.choices : []) if (typeof c?.delta?.content === "string") sink.text(count(c.delta.content));

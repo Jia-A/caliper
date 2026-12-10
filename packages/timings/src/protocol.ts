@@ -66,7 +66,7 @@ export type CallRecord = {
   // them (measured; usually once, at the end, so a call stopped early has none). textChars: code
   // points of answer text that arrived; textCharsAfterGone: of those, after the client left.
   // Numbers only: the text itself is never recorded.
-  format?: "openai-chat" | "openai-responses" | "anthropic" | "gemini" | "unknown";
+  format?: "openai-chat" | "openai-responses" | "anthropic" | "gemini" | "workers-ai" | "unknown";
   usage?: { inputTokens?: number; outputTokens?: number };
   textChars?: number;
   textCharsAfterGone?: number;
