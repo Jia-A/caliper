@@ -68,6 +68,6 @@ Every audit that finishes writes `caliper-report.html` in the current directory.
 
 ## How it was built
 
-Jiya Agrawal designed Caliper and made every product decision: what to measure, the honesty rules (every number is measured; when Caliper can't tell, it says so), and what the report may claim. She tested it as a stranger on apps she didn't write, and those findings shaped 0.6.1. Claude Code wrote much of the implementation and the tests.
+Built with Claude Code, which wrote most of the design, the implementation and the tests. The problem was chosen first: AI features feel slow, and nobody can say where the time goes. The Request Map came from a question about what fills a prompt. After Caliper worked on its first app, Quill, it was tested on strangers' apps of different kinds; it fell short there, and those findings shaped 0.6.1. Features that didn't serve the core question were left out.
 
 MIT licensed.
