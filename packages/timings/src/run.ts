@@ -1,4 +1,4 @@
-import { installAiBindings, installAutoMarks, useAls, type AsyncLocalStorageClass, type AsyncLocalStorageLike, type BodyHandling, type CallHandle, type CallInfo, type CallSink } from "./autoMarks.ts";
+import { installAiBindings, installAutoMarks, isAbort, trackResult, useAls, type AsyncLocalStorageClass, type AsyncLocalStorageLike, type BodyHandling, type CallHandle, type CallInfo, type CallSink } from "./autoMarks.ts";
 import { isValidMarkName, isValidRole, isValidSource, type CallRecord, type PromptMessageSize, type PromptPartSize, type TimingRecord, type TimingStore } from "./protocol.ts";
 
 // Cloudflare documents navigator.userAgent === "Cloudflare-Workers" as the way
@@ -142,6 +142,48 @@ export class CaliperRun {
       if (called) throw err;
       return fn(); // the context couldn't be entered: fn runs untracked
     }
+  }
+
+  // The app's own AI call, labelled by the app: fn is called at once and what it returns (or throws)
+  // is the app's, the same value, except a ReadableStream, which comes back as an equivalent
+  // pass-through stream (see trackResult). Recorded under calls with kind "manual", ai: true, with
+  // no autoMarks or AsyncLocalStorage needed. A Response, ReadableStream or async iterable is timed
+  // to its first chunk and its end, read only as the app reads it.
+  aiCall<T>(name: string, fn: () => T): T {
+    let call: CallHandle | null = null;
+    try {
+      const ok = isValidMarkName(name);
+      if (!ok) this.#problem(`aiCall: name ${JSON.stringify(String(name)).slice(0, 80)} rejected — use a letter, then up to 63 letters, digits or _; recorded as "?"`);
+      this.#calls ??= [];
+      call = this.#beginCall({ kind: "manual", name: ok ? name : "?" });
+    } catch {
+      call = null;
+    }
+    if (call === null) return fn();
+    const c = call;
+    let value: T;
+    try {
+      value = fn();
+    } catch (err) {
+      try {
+        c.failed("request", isAbort(err));
+      } catch {
+        // Caliper's part only
+      }
+      throw err;
+    }
+    if (typeof (value as PromiseLike<unknown> | null)?.then !== "function") return trackResult(value, c, isAbort) as T;
+    return (value as PromiseLike<unknown>).then(
+      (v) => trackResult(v, c, isAbort),
+      (err: unknown) => {
+        try {
+          c.failed("request", isAbort(err));
+        } catch {
+          // Caliper's part only
+        }
+        throw err;
+      },
+    ) as T;
   }
 
   // Marks callNStart now; the handle fills in the rest. callN is sent → headers received;
