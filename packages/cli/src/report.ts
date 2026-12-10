@@ -55,6 +55,7 @@ export interface ReportInput {
   fingerprint: FingerprintReport; // shape.ts: how the answer arrives, with its evidence
   ghost: GhostReport | null; // null without --ghost-tokens
   preflight: PreflightReport | null; // null: not computed (always computed by audit)
+  upload?: { files: string[]; input: string | null; times: string | null }; // --file: names, the input used, cold · median · worst
 }
 
 // The button by name (as the regex it's matched with), or the CSS selector.
@@ -80,7 +81,7 @@ const SEGMENTS: { key: SegmentKey; legend: string }[] = [
 
 // Top to bottom: the verdict; each side's bar and where to look (browser, then the server, never
 // merged); the checks; then everything else in a collapsed Details.
-export function renderReport({ url, measure, chat, output, steps, startedAt, summary, runs, failed, unidentified, requestFailed, stop, double, canary, csp, checks, server, hints, verdict, bars, advice, fingerprint, ghost, preflight }: ReportInput): string {
+export function renderReport({ url, measure, chat, output, steps, startedAt, summary, runs, failed, unidentified, requestFailed, stop, double, canary, csp, checks, server, hints, verdict, bars, advice, fingerprint, ghost, preflight, upload }: ReportInput): string {
   const timeline: ChartRun[] = runs.map((run) => ({ ...run, bars: barSegments(run) }));
   const scale = Math.max(...runs.map((r) => r.total), 1);
   const ticks = niceTicks(scale);
@@ -106,6 +107,7 @@ export function renderReport({ url, measure, chat, output, steps, startedAt, sum
         ? `<dt>Prompt</dt><dd class="wrap">${esc(JSON.stringify(chat.prompt))} typed into <code>${esc(chat.input)}</code></dd>
       <dt>Sent with</dt><dd>${measure ? measureHtml(measure) : `Enter in <code>${esc(chat.input)}</code>`}</dd>`
         : `<dt>Measured button</dt><dd>${measureHtml(measure!)}</dd>`}
+      ${upload ? `<dt>Upload</dt><dd class="wrap">${upload.files.map((f) => `<code>${esc(f)}</code>`).join(", ")} set on ${upload.input ? `<code>${esc(upload.input)}</code>` : "the file input"} after the page loaded, before the steps and the click; ${esc(upload.times ?? "no upload finished")}</dd>` : ""}
       ${steps.length ? `<dt>Steps</dt><dd>${steps.map((s) => `<code>${esc(s)}</code>`).join(" → ")}</dd>` : ""}
       <dt>${chat ? "Output container" : "Output selector"}</dt><dd><code>${esc(output)}</code></dd>
       <dt>Date</dt><dd>${esc(startedAt.toLocaleString("en-US", { dateStyle: "medium", timeStyle: "long" }))}</dd>

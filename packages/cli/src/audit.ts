@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import { describeShape, shapeEvidence, type FingerprintReport, type ShapeOverride } from "./shape.js";
 import { describePreflight, type PreflightInput, type PreflightReport, type PreflightVisit } from "./preflight.js";
 import { findInRepo } from "./codesearch.js";
+import { setFiles, type FileOptions, type UploadTiming } from "./upload.js";
+import { uploadNote } from "./uploadnote.js";
 import { describeGhost, GHOST_LEAVE_AFTER_MS, parseGhostRecord, type GhostExperiment, type GhostLine, type GhostReport, type GhostServer, type Prices } from "./ghost.js";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { BrowserContext, Locator, Page, Request, Response } from "playwright";
@@ -100,6 +102,7 @@ export interface AuditOptions {
   ghost?: { prices: Prices; retest: string }; // --ghost-tokens, with --price-in / --price-out / --currency
   repo?: string; // --repo: the local project Pre-Flight's code pointers search (default: the current folder)
   retest?: string; // the command as run, for the findings' re-test line
+  files?: FileOptions; // --file / --file-input: set on the page before the steps and the click
 }
 
 /** --server-timings: the named origin, CALIPER_TOKEN, and --server-runs (1–10, cli.ts). */
@@ -127,6 +130,8 @@ interface MeasureOptions {
   chat?: ChatOptions;
   beforeTrigger?: () => Promise<void>; // just before the click or send (the marked visit's stamping)
   decide?: (found: Correlation) => Promise<RequestMatcher | null>; // until a run has named a winner
+  files?: FileOptions; // --file: set right after the page loads, before the steps
+  onUpload?: (upload: UploadTiming) => void; // each upload's measured time, as soon as the page settled
 }
 
 /** The AI request named by --request, or by the developer's answer when Caliper asked. */
@@ -158,7 +163,7 @@ function methodPath(method: string, path: string, via: RequestMatcher["via"]): R
 
 const requestName = (method: string, url: string) => `${method} ${new URL(url).pathname}`;
 
-export async function audit({ url, measure, output, steps, runs, headed, auth, timeout, settleMs, request, report, stop, double, canary, canaryInput, csp, chat, serverTimings, shape, ghost, repo, retest }: AuditOptions): Promise<void> {
+export async function audit({ url, measure, output, steps, runs, headed, auth, timeout, settleMs, request, report, stop, double, canary, canaryInput, csp, chat, serverTimings, shape, ghost, repo, retest, files }: AuditOptions): Promise<void> {
   // --auth is optional: without it there's no saved session, never an implicit ./auth.json.
   const authPath = auth === undefined ? undefined : resolve(auth);
   if (authPath && !existsSync(authPath)) {
@@ -203,6 +208,28 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
     const checkCsp = csp || canary || !!canaryInput;
     let cspResult: CspResult | null = null;
 
+    // --file: the note for a page that isn't local, the input named once, and each run's upload.
+    const note = files ? uploadNote(url, files) : null;
+    if (note) console.log(note);
+    let inputSaid: string | null = null;
+    const sayInput = (u: UploadTiming) => {
+      if (inputSaid !== null || !files) return;
+      inputSaid = u.input;
+      console.log(`--file: using ${files.input !== undefined ? `--file-input "${files.input}"` : "the page's only file input"}, ${u.input}; each run sets ${files.paths.length > 1 ? `${files.paths.length} files` : "the file"} again, then waits until the page settles`);
+    };
+    const uploads = new Map<number, number>(); // timed run → its upload's ms
+    let runUpload: UploadTiming | null = null;
+    const timedUpload = (i: number) => (u: UploadTiming) => {
+      sayInput(u);
+      uploads.set(i, u.ms);
+      runUpload = u;
+    };
+    // An extra run's upload, said at once: "  Stop run: upload took 512 ms (…)".
+    const extraUpload = (label: string) => (files ? { files, onUpload: (u: UploadTiming) => {
+      sayInput(u);
+      console.log(`  ${label}: upload took ${u.ms} ms (before the click; not part of its timing)`);
+    } } : {});
+
     for (let i = 1; i <= runs; i++) {
       // Fresh page per run so every run starts from the same state.
       const page = await context.newPage();
@@ -215,7 +242,8 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
       try {
         let result: RunResult;
         try {
-          result = await measureOnce(page, { url, measure, output, steps, timeout, settleMs, request: locked, chat, decide: decided ? undefined : decide });
+          runUpload = null;
+          result = await measureOnce(page, { url, measure, output, steps, timeout, settleMs, request: locked, chat, decide: decided ? undefined : decide, ...(files && { files, onUpload: timedUpload(i) }) });
         } catch (err) {
           if (err instanceof UnidentifiedRequestError) {
             unidentified.push(i);
@@ -236,6 +264,7 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
         const parts = breakdown(result);
         loaded.push({ run: i, result, parts });
         console.log(formatRun(i, result.ms));
+        if (runUpload) console.log(`    upload took ${(runUpload as UploadTiming).ms} ms (set --file until the page settled; before the click, not part of the time above)`);
         console.log(formatNetwork(parts, result.requests.length));
         console.log(formatDone(result));
         const reply = formatReply(result);
@@ -254,6 +283,8 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
     // With no run measured there's no number to summarize, but the checks still run.
     const summary = loaded.length ? summarize(loaded, failed, unidentified, requestFailed) : null;
     console.log(summary ? formatSummary(summary) : noTiming(unidentified, requestFailed));
+    const uploadLine = formatUploads(uploads);
+    if (uploadLine) console.log(uploadLine);
     const doneSummary = summarizeDone(
       loaded.filter((r) => r.run > 1).map((r) => r.result),
       unidentified.filter((n) => n > 1).length,
@@ -270,7 +301,7 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
     let serverReport: ServerReport | null = null;
     if (serverTimings) {
       // Its own fresh page, after the timed runs, which are never stamped.
-      const options = { url, measure, output, steps, timeout, settleMs, request: locked, chat };
+      const options = { url, measure, output, steps, timeout, settleMs, request: locked, chat, ...extraUpload("marked visit") };
       serverReport = await markedVisits(context, options, serverTimings, loaded, failed, unidentified, requestFailed);
     }
     // From the server block only: never compared with the browser list.
@@ -300,7 +331,7 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
       const stamp = ghostStamp && typeof ghostStamp !== "string" ? stampRequests(page, ghostStamp) : null;
       let stopClickedAt: number | null = null;
       try {
-        const result = await stopOnce(page, { url, measure, output, steps, timeout, settleMs, request: locked, chat, ...(stamp && { beforeTrigger: stamp.beforeTrigger }) }, stopPattern, () => (stopClickedAt = Date.now()));
+        const result = await stopOnce(page, { url, measure, output, steps, timeout, settleMs, request: locked, chat, ...(stamp && { beforeTrigger: stamp.beforeTrigger }), ...extraUpload("Stop run") }, stopPattern, () => (stopClickedAt = Date.now()));
         stopReport = describeStop(result);
         console.log(formatChecks("stop check", stopReport));
         if (ghost) ghostRuns.push(await ghostStop(result, stopReport, ghostStamp, stamp, stopClickedAt, timeout));
@@ -317,7 +348,7 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
       page.setDefaultTimeout(timeout);
       const stamp = ghostStamp && typeof ghostStamp !== "string" ? stampRequests(page, ghostStamp) : null;
       try {
-        const left = await leaveOnce(page, { url, measure, output, steps, timeout, settleMs, request: locked, chat, ...(stamp && { beforeTrigger: stamp.beforeTrigger }) });
+        const left = await leaveOnce(page, { url, measure, output, steps, timeout, settleMs, request: locked, chat, ...(stamp && { beforeTrigger: stamp.beforeTrigger }), ...extraUpload("walk-away run") });
         ghostRuns.push(
           !left.left ? { kind: "leave", skipped: left.why, server: null }
           : { kind: "leave", browser: { kind: "leave" }, server: await ghostServer(ghostStamp, stamp, left.leftAt, timeout) }
@@ -337,7 +368,7 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
       page.setDefaultTimeout(timeout);
       try {
         doubleReport = describeDouble(
-          await doubleOnce(page, { url, measure, output, steps, timeout, settleMs, request: locked })
+          await doubleOnce(page, { url, measure, output, steps, timeout, settleMs, request: locked, ...extraUpload("double-send run") })
         );
         console.log(formatChecks("double-send check", doubleReport));
       } finally {
@@ -356,7 +387,7 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
       const page = await context.newPage();
       page.setDefaultTimeout(timeout);
       try {
-        canaryResult = await canaryOnce(page, { url, measure, output, steps, timeout, settleMs, request: locked }, canaryInput);
+        canaryResult = await canaryOnce(page, { url, measure, output, steps, timeout, settleMs, request: locked, ...extraUpload("canary run") }, canaryInput);
         canaryReport = describeCanary(canaryResult);
         console.log(formatChecks("canary check", canaryReport));
       } finally {
@@ -442,6 +473,7 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
         },
         advice,
         fingerprint,
+        ...(files && { upload: { files: files.paths.map((p) => basename(p)), input: inputSaid, times: uploadLine } }),
         ghost: ghostReport,
         preflight,
       });
@@ -1124,8 +1156,8 @@ async function markedVisit(
 
 // Loads the page, clicks the --step buttons, types --prompt into --input and installs the chat
 // watcher. Returns the send: a click on the --measure button if given, else Enter in --input.
-async function prepareChatRun(page: Page, { url, measure, output, steps, timeout, settleMs }: MeasureOptions, chat: ChatOptions): Promise<() => Promise<void>> {
-  await loadAndStep(page, url, steps, timeout);
+async function prepareChatRun(page: Page, { url, measure, output, steps, timeout, settleMs, files, onUpload }: MeasureOptions, chat: ChatOptions): Promise<() => Promise<void>> {
+  await loadAndStep(page, url, steps, timeout, files && { files, settleMs, onUpload });
 
   const { prompt } = chat;
   // No --input: the page's only text box, said once; several or none is an error listing them.
@@ -1273,8 +1305,8 @@ function replyFirstByte(r: RequestTiming, wire: Wire): number | null {
 
 // Loads the page, clicks the --step buttons and installs the watcher. Returns the --measure
 // button, ready to click.
-async function prepareRun(page: Page, { url, measure, output, steps, timeout, settleMs }: MeasureOptions): Promise<Locator> {
-  await loadAndStep(page, url, steps, timeout);
+async function prepareRun(page: Page, { url, measure, output, steps, timeout, settleMs, files, onUpload }: MeasureOptions): Promise<Locator> {
+  await loadAndStep(page, url, steps, timeout, files && { files, settleMs, onUpload });
 
   const target = await findMeasure(page, measure!, timeout);
 
@@ -1365,13 +1397,21 @@ async function prepareRun(page: Page, { url, measure, output, steps, timeout, se
   return target;
 }
 
-async function loadAndStep(page: Page, url: string, steps: Measure[], timeout: number): Promise<void> {
+// Loads the page, sets --file (then waits until the page settles), then clicks the steps.
+async function loadAndStep(
+  page: Page,
+  url: string,
+  steps: Measure[],
+  timeout: number,
+  upload?: { files: FileOptions; settleMs: number; onUpload?: (u: UploadTiming) => void }
+): Promise<void> {
   try {
     await page.goto(url);
   } catch (err) {
     // Playwright errors carry a multi-line call log; the first line is the message.
     throw new PageLoadError(messageOf(err).split("\n")[0]!.trim());
   }
+  if (upload) upload.onUpload?.(await setFiles(page, upload.files, upload.settleMs, timeout));
 
   for (const step of steps) {
     const target = "name" in step ? await findButton(page, step.name, "--step", timeout) : await findBySelector(page, step.selector, "--step-selector", timeout);
@@ -2553,6 +2593,15 @@ function withButtonHints(err: ButtonNotFoundError, url: string, auth: string | u
 }
 
 const runLabel = (i: number) => (i === 1 ? `run ${i} (cold)` : `run ${i}`);
+
+// --file: cold (run 1) · median (warm runs) · worst (every run), like the time to first word.
+function formatUploads(uploads: Map<number, number>): string | null {
+  if (uploads.size === 0) return null;
+  const cold = uploads.get(1);
+  const warm = [...uploads].filter(([run]) => run > 1).map(([, ms]) => ms);
+  const parts = [cold !== undefined ? `cold ${cold} ms` : "cold: run 1 had no upload", ...(warm.length ? [`median ${median(warm)} ms`] : []), `worst ${Math.max(...uploads.values())} ms`];
+  return `upload (before the click, not in the times above): ${parts.join(" · ")}`;
+}
 
 function formatRun(i: number, ms: number): string {
   return `${runLabel(i).padEnd(12)}  ${String(ms).padStart(5)} ms`;

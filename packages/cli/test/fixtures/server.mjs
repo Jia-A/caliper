@@ -63,6 +63,9 @@
 //   json      application/json, the whole answer in one write after 300 ms
 //   buffered  text/event-stream, but every event in one write after 300 ms
 // For a page that renders no frames (requestAnimationFrame never calls back): /norender
+// For upload-then-analyse (--file): /upload (upload-page.html; ?inputs=0|1|2, ?prepare=<ms>) and
+//   /upload/analyse (POST SSE: the first token UPLOAD_FIRST_MS after the request, then UPLOAD_TOKENS
+//   tokens UPLOAD_TOKEN_MS apart)
 // Run on its own with `node test/fixtures/server.mjs [port]`, or import startFixtureServer().
 
 import { readFileSync } from "node:fs";
@@ -81,6 +84,10 @@ const AVATAR_PAGE = readFileSync(new URL("./avatar-page.html", import.meta.url),
 const FAILED_PAGE = readFileSync(new URL("./failed-page.html", import.meta.url), "utf8");
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
 const NORENDER_PAGE = readFileSync(new URL("./norender-page.html", import.meta.url), "utf8");
+const UPLOAD_PAGE = readFileSync(new URL("./upload-page.html", import.meta.url), "utf8");
+export const UPLOAD_FIRST_MS = 200;
+export const UPLOAD_TOKENS = 20;
+export const UPLOAD_TOKEN_MS = 150;
 const COMPOSE_PAGE = readFileSync(new URL("./compose-page.html", import.meta.url), "utf8");
 const SHAPE_PAGE = readFileSync(new URL("./shape-page.html", import.meta.url), "utf8");
 export const SHAPE_TOKENS = 20;
@@ -205,7 +212,7 @@ function ambiguousRoute(req, res, url) {
   res.writeHead(404).end("not found");
 }
 
-const PAGES = { "/stream-nostore": STREAM_PAGE, "/chat": CHAT_PAGE, "/sidecall": SIDECALL_PAGE, "/icon": ICON_PAGE, "/buttons": BUTTONS_PAGE, "/avatar": AVATAR_PAGE, "/failed": FAILED_PAGE, "/norender": NORENDER_PAGE, "/compose": COMPOSE_PAGE, "/gemini": GEMINI_PAGE };
+const PAGES = { "/stream-nostore": STREAM_PAGE, "/chat": CHAT_PAGE, "/sidecall": SIDECALL_PAGE, "/icon": ICON_PAGE, "/buttons": BUTTONS_PAGE, "/avatar": AVATAR_PAGE, "/failed": FAILED_PAGE, "/norender": NORENDER_PAGE, "/compose": COMPOSE_PAGE, "/gemini": GEMINI_PAGE, "/upload": UPLOAD_PAGE };
 const STREAMS = { "/chat/stream": "no-cache", "/chat/stream-nostore": "no-store" };
 
 const VARIANTS = {
@@ -217,6 +224,19 @@ const RUN_ID = /^[A-Za-z0-9_-]{1,64}$/; // Quill's isValidRunId
 const DB_MS = 40; // the stand-in database query before every /marked reply
 export const PROMPT_SIZES = { messages: [{ role: "system", bytes: 2310 }, { role: "user", bytes: 5874 }] };
 export const GENERIC_PROBLEM = 'mark name "db-start" rejected — use a letter, then up to 63 letters, digits or _ (e.g. dbStart)';
+
+// /upload/analyse: a mock analysis of the uploaded file, streamed. Stops writing once the client goes.
+async function uploadReply(res) {
+  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+  let gone = false;
+  res.on("close", () => (gone = true));
+  await sleep(UPLOAD_FIRST_MS);
+  for (let i = 0; i < UPLOAD_TOKENS && !gone; i++) {
+    res.write(`data: ${JSON.stringify({ text: `${i === 0 ? "The file shows" : ` word${i}`}` })}\n\n`);
+    await sleep(UPLOAD_TOKEN_MS);
+  }
+  if (!gone) res.end("data: [DONE]\n\n");
+}
 
 // The fake wrapper's timings endpoint, checking in the same order as Quill's.
 function caliperRoute(req, res, url, caliper) {
@@ -364,6 +384,11 @@ export function startFixtureServer(port = 0, { caliperToken = null, caliperStatu
     if (path === "/shape") {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
       res.end(SHAPE_PAGE);
+      return;
+    }
+    if (path === "/upload/analyse" && req.method === "POST") {
+      req.resume();
+      void uploadReply(res);
       return;
     }
     if (path === "/shape/reply" && req.method === "POST") {

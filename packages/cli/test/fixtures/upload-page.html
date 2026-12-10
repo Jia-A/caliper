@@ -1,0 +1,79 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Upload then analyse</title></head>
+<body>
+  <!-- An upload-then-analyse page: pick a file, the page reads it and shows a preview (after
+       ?prepare=<ms>, default 400), then "Analyse" posts the file's size and streams a mock answer.
+       ?inputs=0|1|2 sets how many file inputs there are (default 1; the input is hidden behind a
+       label, like most styled upload buttons). With 2, the second is #other-file. Stop aborts the
+       answer's request. Clicking Analyse again aborts the first answer and starts a new one. -->
+  <main>
+    <label id="pick" for="file">Choose file</label>
+    <div id="slots"></div>
+    <p id="preview">No file yet</p>
+    <button id="analyse" disabled>Analyse</button>
+    <button id="stop">Stop</button>
+    <div id="out"></div>
+  </main>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const inputs = Number(params.get("inputs") ?? "1");
+    const prepareMs = Number(params.get("prepare") ?? "400");
+    const slots = document.getElementById("slots");
+    for (let i = 0; i < inputs; i++) {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.id = i === 0 ? "file" : "other-file";
+      input.style.display = "none";
+      slots.append(input);
+    }
+    let picked = null;
+    for (const input of slots.querySelectorAll("input")) {
+      input.addEventListener("change", async () => {
+        const file = input.files[0];
+        if (!file) return;
+        const bytes = (await file.arrayBuffer()).byteLength;
+        setTimeout(() => {
+          picked = { name: file.name, bytes };
+          document.getElementById("preview").textContent = `Ready: ${file.name} (${bytes} bytes)`;
+          document.getElementById("analyse").disabled = false;
+        }, prepareMs);
+      });
+    }
+    let controller = null;
+    document.getElementById("stop").addEventListener("click", () => controller?.abort());
+    document.getElementById("analyse").addEventListener("click", async () => {
+      controller?.abort();
+      const mine = (controller = new AbortController());
+      const out = document.getElementById("out");
+      out.textContent = "";
+      let res;
+      try {
+        res = await fetch("/upload/analyse", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ bytes: picked?.bytes ?? 0 }), signal: mine.signal });
+      } catch {
+        return;
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      for (;;) {
+        let chunk;
+        try {
+          chunk = await reader.read();
+        } catch {
+          return;
+        }
+        const { done, value } = chunk;
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let i;
+        while ((i = buf.indexOf("\n\n")) >= 0) {
+          const line = buf.slice(0, i).replace(/^data: /, "");
+          buf = buf.slice(i + 2);
+          if (line !== "[DONE]" && mine === controller) out.textContent += JSON.parse(line).text;
+        }
+      }
+    });
+  </script>
+</body>
+</html>
