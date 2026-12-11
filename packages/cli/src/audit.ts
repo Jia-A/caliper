@@ -11,6 +11,7 @@ import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { BrowserContext, Locator, Page, Request, Response } from "playwright";
 import { launchChromium } from "./browser.js";
+import { browserLeftOpen, STEP_WATCHDOG_MS, StepTimeoutError, watch, watchAfter, type WatchedRun } from "./watchdog.js";
 import { combineImageRules, describeRule, imageRule, splitPolicies, type ImageRule } from "./csp.js";
 import { ButtonNotFoundError, CliError, FailedRequestError, messageOf, PageLoadError, UnidentifiedRequestError } from "./errors.js";
 import { buttonHints, buttonNames, expiredLoginCookies, loadFailureHints, triggerLine } from "./loadhints.js";
@@ -132,6 +133,7 @@ interface MeasureOptions {
   decide?: (found: Correlation) => Promise<RequestMatcher | null>; // until a run has named a winner
   files?: FileOptions; // --file: set right after the page loads, before the steps
   onUpload?: (upload: UploadTiming) => void; // each upload's measured time, as soon as the page settled
+  run?: WatchedRun; // how the watchdog names this run: "run 2", "the Stop run"
 }
 
 /** The AI request named by --request, or by the developer's answer when Caliper asked. */
@@ -206,6 +208,7 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
     const failed: number[] = []; // run numbers whose page failed to load
     const unidentified: number[] = []; // run numbers whose AI request wasn't identified, or failed
     const requestFailed: number[] = []; // of those, the ones whose AI request failed
+    const stalled: Stalled[] = []; // runs whose after-run step hung: stopped by the watchdog, not timed
     const checkCsp = csp || canary || !!canaryInput;
     let cspResult: CspResult | null = null;
 
@@ -238,8 +241,10 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
 
     for (let i = 1; i <= runs; i++) {
       // Fresh page per run so every run starts from the same state.
-      const page = await context.newPage();
+      const label = { label: runLabel(i), n: i };
+      const page = await newPageOrEnd(context, label, `runs before run ${i} are above, with no summary or report.`);
       page.setDefaultTimeout(timeout);
+      let measured = false;
       // The main document's response (the last hop of any redirects) carries the CSP headers.
       let documentResponse: Response | null = null;
       page.on("response", (r) => {
@@ -249,14 +254,19 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
         let result: RunResult;
         try {
           runUpload = null;
-          result = await measureOnce(page, { url, measure, output, steps, timeout, settleMs, request: locked, chat, decide: decided ? undefined : decide, ...(files && { files, onUpload: timedUpload(i) }) });
+          result = await measureOnce(page, { url, measure, output, steps, timeout, settleMs, request: locked, chat, decide: decided ? undefined : decide, run: label, ...(files && { files, onUpload: timedUpload(i) }) });
         } catch (err) {
+          if (err instanceof StepTimeoutError) {
+            stalled.push({ run: i, step: err.step });
+            console.log(`${runLabel(i)} — watchdog: ${err.step} didn't finish ${err.within}; stopped waiting. Not timed: the run's numbers weren't complete.`);
+            continue;
+          }
           if (err instanceof UnidentifiedRequestError) {
             unidentified.push(i);
             if (err instanceof FailedRequestError) requestFailed.push(i);
             console.log(`${runLabel(i)} — ${err instanceof FailedRequestError ? "AI request failed, not timed" : "AI request not identified, timing inconclusive"}`);
             for (const line of [err.message, ...err.details]) console.log(`    ${line}`);
-            if (checkCsp && !cspResult) cspResult = await readCsp(page, documentResponse);
+            if (checkCsp && !cspResult) cspResult = await cspOrNull(page, documentResponse, label);
             continue;
           }
           if (!(err instanceof PageLoadError)) throw err;
@@ -266,9 +276,10 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
           continue;
         }
         // CSP comes from the first run that loaded; no extra page load.
-        if (checkCsp && !cspResult) cspResult = await readCsp(page, documentResponse);
+        if (checkCsp && !cspResult) cspResult = await cspOrNull(page, documentResponse, label);
         const parts = breakdown(result);
         loaded.push({ run: i, result, parts });
+        measured = true;
         console.log(formatRun(i, result.ms));
         if (runUpload) console.log(`    upload took ${(runUpload as UploadTiming).ms} ms (set --file until the page settled; before the click, not part of the time above)`);
         console.log(formatNetwork(parts, result.requests.length));
@@ -276,19 +287,20 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
         const reply = formatReply(result);
         if (reply) console.log(reply);
       } finally {
-        await page.close();
+        await watchAfter("page.close", label, () => page.close(),
+          measured ? "The run's numbers above were measured before this step and are kept." : "Nothing more was being measured for this run.");
       }
     }
 
-    if (loaded.length === 0 && unidentified.length === 0) {
+    if (loaded.length === 0 && unidentified.length === 0 && stalled.length === 0) {
       console.log("Inconclusive — page failed to load");
       if (report) console.log("no report written: every run failed to load");
       return;
     }
 
     // With no run measured there's no number to summarize, but the checks still run.
-    const summary = loaded.length ? summarize(loaded, failed, unidentified, requestFailed) : null;
-    console.log(summary ? formatSummary(summary) : noTiming(unidentified, requestFailed));
+    const summary = loaded.length ? summarize(loaded, failed, unidentified, requestFailed, stalled) : null;
+    console.log(summary ? formatSummary(summary) : noTiming(unidentified, requestFailed, stalled));
     const uploadLine = formatUploads(uploads);
     if (uploadLine) console.log(uploadLine);
     const doneSummary = summarizeDone(
@@ -307,7 +319,7 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
     let serverReport: ServerReport | null = null;
     if (serverTimings) {
       // Its own fresh page, after the timed runs, which are never stamped.
-      const options = { url, measure, output, steps, timeout, settleMs, request: locked, chat, ...extraUpload("marked visit") };
+      const options = { url, measure, output, steps, timeout, settleMs, request: locked, chat, run: MARKED_RUN, ...extraUpload("marked visit") };
       serverReport = await markedVisits(context, options, serverTimings, loaded, failed, unidentified, requestFailed);
     }
     // From the server block only: never compared with the browser list.
@@ -332,36 +344,36 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
     let stopReport: StopReport | null = null;
     if (stopPattern) {
       // Its own fresh page, after the timed runs, so clicking Stop doesn't skew their numbers.
-      const page = await context.newPage();
+      const page = await newPageOrEnd(context, STOP_RUN, EXTRA_END);
       page.setDefaultTimeout(timeout);
       const stamp = ghostStamp && typeof ghostStamp !== "string" ? stampRequests(page, ghostStamp) : null;
       let stopClickedAt: number | null = null;
       try {
-        const result = await stopOnce(page, { url, measure, output, steps, timeout, settleMs, request: locked, chat, ...(stamp && { beforeTrigger: stamp.beforeTrigger }), ...extraUpload("Stop run") }, stopPattern, () => (stopClickedAt = Date.now()));
+        const result = await stopOnce(page, { url, measure, output, steps, timeout, settleMs, request: locked, chat, run: STOP_RUN, ...(stamp && { beforeTrigger: stamp.beforeTrigger }), ...extraUpload("Stop run") }, stopPattern, () => (stopClickedAt = Date.now()));
         stopReport = describeStop(result);
         console.log(formatChecks("stop check", stopReport));
         if (ghost) ghostRuns.push(await ghostStop(result, stopReport, ghostStamp, stamp, stopClickedAt, timeout));
       } finally {
         await page.unrouteAll({ behavior: "ignoreErrors" });
-        await page.close();
+        await watchAfter("page.close", STOP_RUN, () => page.close(), KEPT);
       }
     } else if (ghost) {
       ghostRuns.push({ kind: "stop", skipped: "needs --stop <button text>", server: null });
     }
     let ghostReport: GhostReport | null = null;
     if (ghost) {
-      const page = await context.newPage();
+      const page = await newPageOrEnd(context, LEAVE_RUN, EXTRA_END);
       page.setDefaultTimeout(timeout);
       const stamp = ghostStamp && typeof ghostStamp !== "string" ? stampRequests(page, ghostStamp) : null;
       try {
-        const left = await leaveOnce(page, { url, measure, output, steps, timeout, settleMs, request: locked, chat, ...(stamp && { beforeTrigger: stamp.beforeTrigger }), ...extraUpload("walk-away run") });
+        const left = await leaveOnce(page, { url, measure, output, steps, timeout, settleMs, request: locked, chat, run: LEAVE_RUN, ...(stamp && { beforeTrigger: stamp.beforeTrigger }), ...extraUpload("walk-away run") });
         ghostRuns.push(
           !left.left ? { kind: "leave", skipped: left.why, server: null }
           : { kind: "leave", browser: { kind: "leave" }, server: await ghostServer(ghostStamp, stamp, left.leftAt, timeout) }
         );
       } finally {
         await page.unrouteAll({ behavior: "ignoreErrors" });
-        await page.close();
+        await watchAfter("page.close", LEAVE_RUN, () => page.close(), KEPT);
       }
       ghostReport = describeGhost(ghostRuns, ghost.prices, ghost.retest);
       console.log(formatGhost(ghostReport));
@@ -370,15 +382,15 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
     let doubleReport: DoubleReport | null = null;
     if (double) {
       // Like the Stop check: its own fresh page, after the timed runs.
-      const page = await context.newPage();
+      const page = await newPageOrEnd(context, DOUBLE_RUN, EXTRA_END);
       page.setDefaultTimeout(timeout);
       try {
         doubleReport = describeDouble(
-          await doubleOnce(page, { url, measure, output, steps, timeout, settleMs, request: locked, ...extraUpload("double-send run") })
+          await doubleOnce(page, { url, measure, output, steps, timeout, settleMs, request: locked, run: DOUBLE_RUN, ...extraUpload("double-send run") })
         );
         console.log(formatChecks("double-send check", doubleReport));
       } finally {
-        await page.close();
+        await watchAfter("page.close", DOUBLE_RUN, () => page.close(), KEPT);
       }
     }
 
@@ -390,14 +402,14 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
         console.log(`    ${CANARY_LINE}`);
       }
       // Like the Stop check: its own fresh page, after the timed runs.
-      const page = await context.newPage();
+      const page = await newPageOrEnd(context, CANARY_RUN, EXTRA_END);
       page.setDefaultTimeout(timeout);
       try {
-        canaryResult = await canaryOnce(page, { url, measure, output, steps, timeout, settleMs, request: locked, ...extraUpload("canary run") }, canaryInput);
+        canaryResult = await canaryOnce(page, { url, measure, output, steps, timeout, settleMs, request: locked, run: CANARY_RUN, ...extraUpload("canary run") }, canaryInput);
         canaryReport = describeCanary(canaryResult);
         console.log(formatChecks("canary check", canaryReport));
       } finally {
-        await page.close();
+        await watchAfter("page.close", CANARY_RUN, () => page.close(), KEPT);
       }
     }
 
@@ -465,6 +477,7 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
         failed,
         unidentified,
         requestFailed,
+        stalled,
         stop: stopReport && { pattern: stop!, ...stopReport },
         double: doubleReport,
         canary: canaryReport && { input: canaryInput, ...canaryReport },
@@ -489,9 +502,12 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
     }
   } catch (err) {
     if (err instanceof ButtonNotFoundError) throw withButtonHints(err, url, auth, authPath);
+    // A step that hung outside the timed runs' own handling: nothing after it can be trusted to run.
+    if (err instanceof StepTimeoutError) throw new CliError(`${err.message} ${EXTRA_END}`);
     throw err;
   } finally {
-    await browser.close();
+    // A browser that doesn't close still holds the process open: cli.ts exits once output is out.
+    if (await watchAfter("browser.close", NO_RUN, () => browser.close(), "Everything above was measured before this step.")) browserLeftOpen();
   }
 }
 
@@ -515,7 +531,7 @@ async function measureOnce(page: Page, options: MeasureOptions): Promise<RunResu
     // 4. Watch the whole reply, then pick the AI request and time it.
     return await finishRun(page, options, { clickAt, firstChangeAt: firstPaintAt, network, wire, deadline, chat: false });
   } finally {
-    await wire.stop();
+    await watchAfter("wire.stop", options.run ?? NO_RUN, () => wire.stop(), KEPT);
   }
 }
 
@@ -535,7 +551,38 @@ async function measureChatOnce(page: Page, options: MeasureOptions, chat: ChatOp
     const firstChangeAt = await waitForChange(page, options, clickAt, wire);
     return await finishRun(page, options, { clickAt, firstChangeAt, network, wire, deadline, chat: true });
   } finally {
-    await wire.stop();
+    await watchAfter("wire.stop", options.run ?? NO_RUN, () => wire.stop(), KEPT);
+  }
+}
+
+// How the watchdog names each run (src/watchdog.ts). Timed runs are { label: "run 2", n: 2 }.
+const NO_RUN: WatchedRun = { label: "", n: null };
+const STOP_RUN: WatchedRun = { label: "the Stop run", n: null };
+const LEAVE_RUN: WatchedRun = { label: "the walk-away run", n: null };
+const DOUBLE_RUN: WatchedRun = { label: "the double-send run", n: null };
+const CANARY_RUN: WatchedRun = { label: "the canary run", n: null };
+const MARKED_RUN: WatchedRun = { label: "the marked visit", n: null };
+const KEPT = "What this run measured came before this step and is kept.";
+const EXTRA_END = "The browser isn't answering, so the audit ends here: everything above was measured; nothing after it ran, and no report was written.";
+
+// A run's page. A browser that can't open one won't run anything else either: the audit ends.
+async function newPageOrEnd(context: BrowserContext, run: WatchedRun, end: string): Promise<Page> {
+  try {
+    return await watch("newPage", run, () => context.newPage());
+  } catch (err) {
+    if (err instanceof StepTimeoutError) throw new CliError(`${err.message} The browser isn't answering, so the audit ends here: ${end}`);
+    throw err;
+  }
+}
+
+// The CSP headers, read after a run; a hang leaves the CSP check without them (said, then null).
+async function cspOrNull(page: Page, response: Response | null, run: WatchedRun): Promise<CspResult | null> {
+  try {
+    return await watch("reading the CSP", run, () => readCsp(page, response));
+  } catch (err) {
+    if (!(err instanceof StepTimeoutError)) throw err;
+    console.log(`${run.label} — watchdog: reading the CSP didn't finish ${err.within}; stopped waiting. The next run that loads tries again.`);
+    return null;
   }
 }
 
@@ -606,10 +653,10 @@ interface RunCapture {
 // Throws UnidentifiedRequestError when no request can be named; nothing is guessed.
 async function finishRun(
   page: Page,
-  { settleMs, timeout, request, decide }: MeasureOptions,
+  { settleMs, timeout, request, decide, run = NO_RUN }: MeasureOptions,
   { clickAt, firstChangeAt, network, wire, deadline: until, chat }: RunCapture
 ): Promise<RunResult> {
-  const wait = { deadline: until }; // pushed back by the time spent answering a question
+  const wait = { deadline: until, asking: false }; // pushed back by the time spent answering a question
   let capped = false;
   for (;;) {
     const [now, seen] = await page.evaluate(() => [performance.now(), window.__caliperChanges] as const);
@@ -624,14 +671,17 @@ async function finishRun(
     }
     await sleep(OBSERVE_POLL_MS);
   }
-  const changes = await page.evaluate(() => {
+  // From here on the run's numbers aren't complete until pickAndTime returns: a hang is a run not timed.
+  const changes = await watch("reading the output's changes", run, () => page.evaluate(() => {
     window.__caliperRecording = false;
     return window.__caliperChanges;
-  });
-  const { requests, timeOrigin } = await network.stop({ clickAt, firstPaintAt: Infinity });
+  }));
+  const { requests, timeOrigin } = await watch("network.stop", run, () => network.stop({ clickAt, firstPaintAt: Infinity }));
 
   try {
-    return await pickAndTime(page, changes, requests, timeOrigin, { request, decide }, { clickAt, wire, capped, chat, wait });
+    // It may wait for the AI request to end, up to --timeout, and for the developer's answer (not counted).
+    return await watch("pickAndTime", run, () => pickAndTime(page, changes, requests, timeOrigin, { request, decide }, { clickAt, wire, capped, chat, wait }),
+      { at: () => (wait.asking ? Infinity : wait.deadline + STEP_WATCHDOG_MS), within: `within ${STEP_WATCHDOG_MS / 1000} s after --timeout` });
   } catch (err) {
     if (err instanceof UnidentifiedRequestError && !(err instanceof FailedRequestError)) err.details = seenLines(requests);
     throw err;
@@ -677,7 +727,7 @@ async function pickAndTime(
   requests: RequestTiming[],
   timeOrigin: number,
   { request, decide }: Pick<MeasureOptions, "request" | "decide">,
-  { clickAt, wire, capped, chat, wait }: { clickAt: number; wire: Wire; capped: boolean; chat: RunCapture["chat"]; wait: { deadline: number } }
+  { clickAt, wire, capped, chat, wait }: { clickAt: number; wire: Wire; capped: boolean; chat: RunCapture["chat"]; wait: { deadline: number; asking: boolean } }
 ): Promise<RunResult> {
   let matcher = request;
   let pick: ScoredRequest | null = null;
@@ -686,7 +736,12 @@ async function pickAndTime(
     if (decide) {
       // The answer can take minutes; --timeout still counts only the page's own waiting.
       const askedAt = Date.now();
-      matcher = await decide(found);
+      wait.asking = true; // the watchdog waits for the answer too
+      try {
+        matcher = await decide(found);
+      } finally {
+        wait.asking = false;
+      }
       wait.deadline += Date.now() - askedAt;
     } else if (found.tie) {
       throw new UnidentifiedRequestError(`${found.tie[0]} and ${found.tie[1]} each explain ${found.candidates[0]!.points} output change(s)`);
@@ -1089,7 +1144,7 @@ async function markedVisit(
   const runId = randomUUID();
   const matched: Request[] = [];
   let armed = false;
-  const page = await context.newPage();
+  const page = await newPageOrEnd(context, MARKED_RUN, EXTRA_END);
   page.setDefaultTimeout(options.timeout);
   let result: RunResult | null = null;
   let error: string | null = null;
@@ -1124,7 +1179,7 @@ async function markedVisit(
       : messageOf(err).split("\n")[0]!.replace(/ Requests since the (click|send): .*$/, "").trim();
   } finally {
     await page.unrouteAll({ behavior: "ignoreErrors" });
-    await page.close();
+    await watchAfter("page.close", MARKED_RUN, () => page.close(), KEPT);
   }
 
   if (loadFailed) return fail(`page failed to load: ${error}`, loadFailureHints(error!, options.url, options.timeout));
@@ -1492,7 +1547,7 @@ async function stopOnce(page: Page, options: MeasureOptions, stopPattern: RegExp
       if (!(err instanceof CliError)) throw err;
       return { kind: "no-first-word", error: err.message };
     }
-    const [{ requests }] = await Promise.all([network.stop(timing), sleep(STOP_AFTER_MS)]);
+    const [{ requests }] = await Promise.all([watch("network.stop", options.run ?? NO_RUN, () => network.stop(timing)), sleep(STOP_AFTER_MS)]);
     const r = chooseRequest(requests, timing, options.request)?.request ?? null;
 
     if (!(await stillChanging(page))) {
@@ -1555,7 +1610,7 @@ async function stopOnce(page: Page, options: MeasureOptions, stopPattern: RegExp
     };
   } finally {
     outcomes.stop();
-    await wire.stop();
+    await watchAfter("wire.stop", options.run ?? NO_RUN, () => wire.stop(), KEPT);
   }
 }
 
@@ -1579,7 +1634,7 @@ async function leaveOnce(page: Page, options: MeasureOptions): Promise<{ left: t
     if (!(err instanceof CliError)) throw err;
     return { left: false, why: messageOf(err).split("\n")[0]!.trim() };
   } finally {
-    await wire.stop();
+    await watchAfter("wire.stop", options.run ?? NO_RUN, () => wire.stop(), KEPT);
   }
   await sleep(GHOST_LEAVE_AFTER_MS);
   const leftAt = Date.now();
@@ -1852,7 +1907,7 @@ async function doubleOnce(page: Page, options: MeasureOptions): Promise<DoubleRe
       if (!(err instanceof CliError)) throw err;
       return { kind: "no-first-word", error: err.message };
     }
-    const [{ requests }] = await Promise.all([network.stop(timing), sleep(DOUBLE_AFTER_MS)]);
+    const [{ requests }] = await Promise.all([watch("network.stop", options.run ?? NO_RUN, () => network.stop(timing)), sleep(DOUBLE_AFTER_MS)]);
     const r1 = pick(requests, timing);
 
     if (!(await stillChanging(page))) {
@@ -1962,7 +2017,7 @@ async function doubleOnce(page: Page, options: MeasureOptions): Promise<DoubleRe
     };
   } finally {
     outcomes.stop();
-    await wire.stop();
+    await watchAfter("wire.stop", options.run ?? NO_RUN, () => wire.stop(), KEPT);
   }
 }
 
@@ -3239,7 +3294,13 @@ function ms(value: number): number {
 // Median covers the warm runs (2..N) that were measured; cold is run 1 on its own, null if it
 // failed to load or its AI request wasn't identified; worst covers every measured run. Called
 // with at least one measured run.
-function summarize(loaded: LoadedRun[], failed: number[], unidentified: number[], requestFailed: number[]): Summary {
+// A timed run the watchdog stopped before its numbers were complete, and the step that hung.
+interface Stalled {
+  run: number;
+  step: string;
+}
+
+function summarize(loaded: LoadedRun[], failed: number[], unidentified: number[], requestFailed: number[], stalled: Stalled[]): Summary {
   const cold = loaded[0]!.run === 1 ? loaded[0]!.result.ms : null;
   const warm = loaded.filter((r) => r.run > 1).map((r) => r.result.ms);
   const worst = Math.max(...loaded.map((r) => r.result.ms));
@@ -3247,12 +3308,14 @@ function summarize(loaded: LoadedRun[], failed: number[], unidentified: number[]
     cold,
     coldUnidentified: unidentified.includes(1) && !requestFailed.includes(1),
     coldRequestFailed: requestFailed.includes(1),
+    coldStalled: stalled.some((r) => r.run === 1),
     median: median(warm),
     worst,
     warm: warm.length,
     warmFailed: failed.filter((n) => n > 1).length,
     warmUnidentified: unidentified.filter((n) => n > 1 && !requestFailed.includes(n)).length,
     warmRequestFailed: requestFailed.filter((n) => n > 1).length,
+    warmStalled: stalled.filter((r) => r.run > 1).length,
   };
 }
 
@@ -3280,16 +3343,25 @@ function median(values: number[]): number | null {
 }
 
 // With no run timed: why, per run.
-function noTiming(unidentified: number[], requestFailed: number[]): string {
+function noTiming(unidentified: number[], requestFailed: number[], stalled: Stalled[]): string {
+  const runs = (ns: number[]) => ns.map((n) => `run ${n}`).join(", ");
+  if (stalled.length) {
+    const why = [
+      `stopped by the watchdog: ${stalled.map((r) => `run ${r.run} (${r.step})`).join(", ")}`,
+      requestFailed.length ? `AI request failed: ${runs(requestFailed)}` : "",
+      unidentified.length > requestFailed.length ? `not identified: ${runs(unidentified.filter((n) => !requestFailed.includes(n)))}` : "",
+    ].filter(Boolean);
+    return `Inconclusive — no run timed (${why.join("; ")})`;
+  }
   if (requestFailed.length === 0) return "Inconclusive — AI request not identified in any run, so no timing";
   if (requestFailed.length === unidentified.length) return "Inconclusive — the AI request failed in every run, so no timing";
-  const runs = (ns: number[]) => ns.map((n) => `run ${n}`).join(", ");
   return `Inconclusive — no run timed (AI request failed: ${runs(requestFailed)}; not identified: ${runs(unidentified.filter((n) => !requestFailed.includes(n)))})`;
 }
 
-function formatSummary({ cold, coldUnidentified, coldRequestFailed, median, worst, warm, warmFailed, warmUnidentified, warmRequestFailed }: Summary): string {
+function formatSummary({ cold, coldUnidentified, coldRequestFailed, coldStalled, median, worst, warm, warmFailed, warmUnidentified, warmRequestFailed, warmStalled }: Summary): string {
   const coldPart =
     cold !== null ? `cold ${cold} ms`
+    : coldStalled ? "cold: run 1 stopped by the watchdog"
     : coldRequestFailed ? "cold: run 1 AI request failed"
     : coldUnidentified ? "cold: run 1 AI request not identified"
     : "cold: run 1 failed to load";
@@ -3297,6 +3369,7 @@ function formatSummary({ cold, coldUnidentified, coldRequestFailed, median, wors
     warmFailed ? `${warmFailed} failed to load` : "",
     warmRequestFailed ? `${warmRequestFailed} AI request failed` : "",
     warmUnidentified ? `${warmUnidentified} AI request not identified` : "",
+    warmStalled ? `${warmStalled} stopped by the watchdog` : "",
   ].filter(Boolean);
   const lost = reasons.length ? ` (${reasons.join(", ")})` : "";
   if (median === null) return `${coldPart} · worst ${worst} ms (no warm runs for a median${lost})`;

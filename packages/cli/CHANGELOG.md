@@ -14,6 +14,15 @@
   - Not tested yet with `--prompt`, `--canary` or `--server-timings`.
   - Several `--file` paths need an input with the `multiple` attribute.
 - **`--file` and a file the page may reject:** when a file doesn't match the file input's `accept` (by the rule the browser's own file picker uses, from the name and type the browser gives the file), Caliper says so as soon as the file is set. If the `--measure` button then stays disabled for `--timeout`, it stops with "stayed disabled … after --file was set: the page may have rejected the file" and the mismatch, not a bare click timeout. Also tested with `npm run test:upload`: a PDF, two files on a `multiple` input (both reach the page), and a generated 20 MB file (upload 425 ms on the local fixture; the page received every byte).
+- **A watchdog on the steps after each run: no silent hang.** The test suite sometimes hung after a run's last browser call until it was killed (root cause not found yet). Now each step after a run's measuring stops waiting after 15 s (provisional: a limit with room, not a measured value). Those steps are reading the output's changes, `network.stop`, picking and timing the AI request, `wire.stop`, reading the CSP, `page.close`, opening the next run's page, and `browser.close`. Picking and timing gets 15 s after `--timeout`, since it may wait for the request to end, and the watchdog waits while Caliper asks you which request is the AI's. On a timeout Caliper prints one line naming the step and the run, and keeps only what was fully measured:
+  - **Before a run's numbers were complete** (reading the changes, `network.stop`, picking and timing): that run isn't timed. It reads "stopped by the watchdog" in the run line, the summary and the report, and the next run goes on.
+  - **After a run's numbers exist** (`wire.stop`, `page.close`): the numbers are kept and the audit goes on.
+  - **A new page doesn't open, or a step in a check run hangs** (`--stop`, `--double`, the walk-away run, `--canary`, a marked visit): the browser isn't answering, so the audit ends with an error naming the step. Runs already printed stay above, and no report is written.
+  - **`browser.close` hangs:** Caliper says so and exits anyway.
+
+  Tested with `npm run test:watchdog`: a test-only hook makes `network.stop`, `page.close`, `newPage` or `browser.close` never finish, and each audit ends on its own with that step named.
+
+  Known limit: only a step that is waiting can be stopped. A busy loop in Caliper's own code would block the watchdog too.
 
 ### Changed
 

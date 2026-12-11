@@ -46,6 +46,7 @@ export interface ReportInput {
   failed: number[]; // run numbers whose page failed to load
   unidentified: number[]; // run numbers whose AI request wasn't identified, or failed
   requestFailed: number[]; // of those, the ones whose AI request failed
+  stalled?: { run: number; step: string }[]; // stopped by the watchdog before their numbers were complete
   stop: (StopReport & { pattern: string }) | null; // null without --stop
   double: DoubleReport | null; // null without --double
   canary: (CanaryReport & { input: string | undefined }) | null; // null without --canary
@@ -85,7 +86,7 @@ const SEGMENTS: { key: SegmentKey; legend: string }[] = [
 
 // Top to bottom: the verdict; each side's bar and where to look (browser, then the server, never
 // merged); the checks; then everything else in a collapsed Details.
-export function renderReport({ url, measure, chat, output, steps, startedAt, summary, runs, failed, unidentified, requestFailed, stop, double, canary, csp, checks, server, hints, verdict, bars, advice, fingerprint, ghost, preflight, upload }: ReportInput): string {
+export function renderReport({ url, measure, chat, output, steps, startedAt, summary, runs, failed, unidentified, requestFailed, stalled = [], stop, double, canary, csp, checks, server, hints, verdict, bars, advice, fingerprint, ghost, preflight, upload }: ReportInput): string {
   const timeline: ChartRun[] = runs.map((run) => ({ ...run, bars: barSegments(run) }));
   const scale = Math.max(...runs.map((r) => r.total), 1);
   const ticks = niceTicks(scale);
@@ -115,10 +116,11 @@ export function renderReport({ url, measure, chat, output, steps, startedAt, sum
       ${steps.length ? `<dt>Steps</dt><dd>${steps.map((s) => `<code>${esc(s)}</code>`).join(" → ")}</dd>` : ""}
       <dt>${chat ? "Output container" : "Output selector"}</dt><dd><code>${esc(output)}</code></dd>
       <dt>Date</dt><dd>${esc(startedAt.toLocaleString("en-US", { dateStyle: "medium", timeStyle: "long" }))}</dd>
-      <dt>Runs</dt><dd>${runs.length + failed.length + unidentified.length}${[
+      <dt>Runs</dt><dd>${runs.length + failed.length + unidentified.length + stalled.length}${[
         failed.length ? ` (${failed.map((n) => `run ${n}`).join(", ")} failed to load)` : "",
         requestFailed.length ? ` (${requestFailed.map((n) => `run ${n}`).join(", ")}: AI request failed, not timed)` : "",
         unidentified.length > requestFailed.length ? ` (${unidentified.filter((n) => !requestFailed.includes(n)).map((n) => `run ${n}`).join(", ")}: AI request not identified, timing inconclusive)` : "",
+        stalled.length ? ` (${stalled.map((r) => `run ${r.run}: stopped by the watchdog, ${r.step} didn't finish`).join("; ")}; not timed)` : "",
       ].join("")}</dd>
     </dl>
     <p class="muted">${esc(SHARED_PROFILE)}</p>
@@ -152,11 +154,11 @@ export function renderReport({ url, measure, chat, output, steps, startedAt, sum
     <summary>Details: every run, the data, request matching${server ? ", server marks" : ""}</summary>
     <div class="tiles">
       ${summary ? `${tile(
-        summary.cold !== null ? "Cold (run 1)" : summary.coldRequestFailed ? "Cold (run 1: AI request failed)" : summary.coldUnidentified ? "Cold (run 1: AI request not identified)" : "Cold (run 1 failed to load)",
+        summary.cold !== null ? "Cold (run 1)" : summary.coldStalled ? "Cold (run 1: stopped by the watchdog)" : summary.coldRequestFailed ? "Cold (run 1: AI request failed)" : summary.coldUnidentified ? "Cold (run 1: AI request not identified)" : "Cold (run 1 failed to load)",
         summary.cold
       )}
-      ${tile(medianLabel(summary, runs.length + failed.length + unidentified.length), summary.median)}
-      ${tile("Worst (all runs)", summary.worst)}` : tile(requestFailed.length === unidentified.length && requestFailed.length ? "AI request failed in every run" : "AI request not identified in any run", null)}
+      ${tile(medianLabel(summary, runs.length + failed.length + unidentified.length + stalled.length), summary.median)}
+      ${tile("Worst (all runs)", summary.worst)}` : tile(stalled.length ? "No run timed" : requestFailed.length === unidentified.length && requestFailed.length ? "AI request failed in every run" : "AI request not identified in any run", null)}
     </div>
 
     <section aria-labelledby="timeline-h">
@@ -576,11 +578,12 @@ function checksBody({ verdict, fix, checks, notes }: Pick<CheckReport, "verdict"
 
 const runName = (n: number) => `run&nbsp;${n}${n === 1 ? " (cold)" : ""}`;
 
-function medianLabel({ warm, warmFailed, warmUnidentified, warmRequestFailed }: Summary, total: number): string {
+function medianLabel({ warm, warmFailed, warmUnidentified, warmRequestFailed, warmStalled }: Summary, total: number): string {
   const lost = [
     warmFailed ? `${warmFailed} failed to load` : "",
     warmRequestFailed ? `${warmRequestFailed} AI request failed` : "",
     warmUnidentified ? `${warmUnidentified} AI request not identified` : "",
+    warmStalled ? `${warmStalled} stopped by the watchdog` : "",
   ].filter(Boolean);
   if (lost.length) return warm === 1 ? `The one warm run (${lost.join(", ")})` : `Median (${warm} warm runs, ${lost.join(", ")})`;
   if (warm === 1) return "The one warm run";

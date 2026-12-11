@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { isBrowserLeftOpen } from "./watchdog.js";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
@@ -417,4 +418,11 @@ try {
     console.error(err);
   }
   process.exitCode = 1;
+}
+// The watchdog stopped waiting for browser.close: the browser still holds the process open. Exit
+// once stdout and stderr are written (a write callback runs after its data is flushed).
+if (isBrowserLeftOpen()) {
+  await new Promise((done) => process.stdout.write("", done));
+  await new Promise((done) => process.stderr.write("", done));
+  process.exit();
 }
