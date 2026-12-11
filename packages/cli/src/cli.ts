@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs, type ParseArgsConfig } from "node:util";
-import { statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { SHAPE_VALUES, type ShapeOverride } from "./shape.js";
 import { CliError, messageOf } from "./errors.js";
@@ -9,6 +9,9 @@ import type { Measure } from "./types.js";
 const DEFAULT_REPORT = "caliper-report.html";
 
 const USAGE = `Usage:
+  caliper --version (or -v)
+      Print the installed version.
+
   caliper login <url> [--auth auth.json]
       Open a browser, log in by hand, save the session.
 
@@ -386,6 +389,12 @@ async function main(argv: string[]): Promise<void> {
 
   if (!name || name === "--help" || name === "-h" || name === "help") {
     console.log(USAGE);
+    return;
+  }
+  if (name === "--version" || name === "-v") {
+    // package.json sits next to dist/ in the published package, so the version can't drift.
+    const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
+    console.log(version);
     return;
   }
 
