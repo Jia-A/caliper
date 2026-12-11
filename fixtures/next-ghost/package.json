@@ -1,0 +1,12 @@
+{
+  "name": "caliper-fixture-next-ghost",
+  "private": true,
+  "scripts": {
+    "test": "node test.mjs"
+  },
+  "dependencies": {
+    "next": "^16.2.6",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  }
+}
