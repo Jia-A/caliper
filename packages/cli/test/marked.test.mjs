@@ -56,16 +56,14 @@
 // no table.
 // Run with `npm run test:marked` (builds first).
 
-import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { GENERIC_PROBLEM, startFixtureServer } from "./fixtures/server.mjs";
+import { runCli } from "./runcli.mjs";
 
-const execFileAsync = promisify(execFile);
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const auth = fileURLToPath(new URL("./fixtures/empty-auth.json", import.meta.url));
 const TOKEN = `caliper-test-${randomBytes(8).toString("hex")}`;
@@ -105,12 +103,9 @@ function spanOf(record, name) {
 // Runs the CLI; never throws. Returns { code, stdout, stderr }.
 async function caliper(url, args, env) {
   const all = [cli, "audit", url, "--measure", "^generate$", "--output", "#out", "--settle-ms", "500", "--timeout", "15000", "--auth", auth, ...args, ...(args.includes("--report") ? [] : ["--no-report"])];
-  try {
-    const { stdout, stderr } = await execFileAsync(process.execPath, all, { timeout: 120_000, env: { ...process.env, CALIPER_TOKEN: "", ...env } });
-    return { code: 0, stdout, stderr };
-  } catch (err) {
-    return { code: err.code ?? 1, stdout: err.stdout ?? "", stderr: err.stderr ?? err.message };
-  }
+  // Killed with everything it started at 120 s (test/runcli.mjs), so a hang ends there.
+  const { code, stdout, stderr } = await runCli(all, { env: { CALIPER_TOKEN: "", ...env } });
+  return { code, stdout, stderr };
 }
 
 const server = await startFixtureServer(0, { caliperToken: TOKEN });

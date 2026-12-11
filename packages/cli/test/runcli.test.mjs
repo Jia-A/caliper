@@ -1,0 +1,57 @@
+// The test harness ends a hung audit at its 120 s limit, not later (0.7.1). A hung test:marked
+// audit was "killed" at 120 s and the test waited until 254 s. execFile's timeout sends SIGTERM;
+// Playwright catches it to close the browser gracefully, and a browser that doesn't answer keeps
+// that close, and the CLI, waiting. Reproduced here: an audit waits on purpose (a page that never
+// renders a frame, --timeout 600000) and its Chromium is frozen (SIGSTOP) at 10 s. With execFile
+// and a 20 s limit the result came after 411 s, when Chromium was killed by hand. runCli must
+// give the result by ~125 s, with no Chromium left. A safety release at 240 s kills the frozen
+// Chromium, so a harness that waits makes this test fail rather than hang.
+// Run with `npm run test:runcli` (builds first). Takes about two minutes.
+
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { startFixtureServer } from "./fixtures/server.mjs";
+import { KILL_AFTER_MS, runCli } from "./runcli.mjs";
+
+const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+const auth = fileURLToPath(new URL("./fixtures/empty-auth.json", import.meta.url));
+let failed = 0;
+const check = (ok, what) => {
+  console.log(`${ok ? "PASS" : "FAIL"} ${what}`);
+  if (!ok) failed++;
+};
+const chromium = () => {
+  try {
+    return execFileSync("pgrep", ["-f", "chrome-headless-shell|headless_shell"], { encoding: "utf8" }).trim().split("\n").filter(Boolean).map(Number);
+  } catch {
+    return []; // pgrep exits 1 when nothing matches
+  }
+};
+const signal = (pids, sig) => pids.forEach((pid) => { try { process.kill(pid, sig); } catch {} });
+
+const before = new Set(chromium());
+let frozen = [];
+const freeze = setTimeout(() => {
+  frozen = chromium().filter((pid) => !before.has(pid)); // only this audit's Chromium
+  signal(frozen, "SIGSTOP");
+}, 10_000);
+const release = setTimeout(() => signal(frozen, "SIGKILL"), 240_000);
+const server = await startFixtureServer();
+let out;
+let left = [];
+try {
+  out = await runCli([cli, "audit", `${server.url}/norender`, "--measure", "^generate$", "--output", "#out", "--runs", "1",
+    "--auth", auth, "--timeout", "600000", "--no-report"]);
+} finally {
+  clearTimeout(freeze);
+  clearTimeout(release);
+  await new Promise((r) => setTimeout(r, 1000));
+  left = chromium().filter((pid) => !before.has(pid)); // counted before the cleanup below
+  signal([...frozen, ...left], "SIGKILL"); // none left if runCli did its job
+  await server.close();
+}
+check(frozen.length > 0, `the audit's Chromium was frozen (${frozen.length} processes)`);
+check(out.killed, `the audit was hung and killed at the limit (killed: ${out.killed})`);
+check(out.took < KILL_AFTER_MS + 5000, `the result came by ${(KILL_AFTER_MS + 5000) / 1000} s (took ${out.took} ms)`);
+check(left.length === 0, `no Chromium left behind (${left.length} left)`);
+process.exitCode = failed ? 1 : 0;
