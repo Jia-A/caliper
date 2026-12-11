@@ -17,7 +17,7 @@ import { buttonHints, buttonNames, expiredLoginCookies, loadFailureHints, trigge
 import { adviceItems, formatAdvice } from "./advice.js";
 import { browserBar, browserHints, coldGaps, coldOpposite, formatHints, serverBar, serverHints, STREAMS_MIN_MS, streamingVerdict, verdictLines, type HintList } from "./hints.js";
 import { formatServerBlock, parseServerRecord, plural, serverBlock, UI_STREAM_HEADER, type ServerRecord, type ServerReport } from "./serverblock.js";
-import { adviceCount, renderReport, type ReportReply } from "./report.js";
+import { adviceCount, renderReport, SHARED_PROFILE, type ReportReply } from "./report.js";
 import type {
   Breakdown,
   CanaryReport,
@@ -199,6 +199,7 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
 
   try {
     if (!authPath) console.log("No --auth given: running without a saved session.");
+    console.log(SHARED_PROFILE);
     const context = await browser.newContext(authPath ? { storageState: authPath } : {});
     const startedAt = new Date();
     const loaded: LoadedRun[] = [];

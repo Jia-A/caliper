@@ -19,6 +19,7 @@ const auth = fileURLToPath(new URL("./fixtures/empty-auth.json", import.meta.url
 const png = fileURLToPath(new URL("./fixtures/upload-sample.png", import.meta.url));
 const pdf = fileURLToPath(new URL("./fixtures/upload-sample.pdf", import.meta.url));
 const PREPARE_MS = 1500;
+const SHARED = "All runs share one browser profile: anything the app saves (history, galleries, drafts) carries over from run 1 to later runs. Run 1 is a first visit; later runs include what earlier runs saved.";
 
 let failed = 0;
 const check = (ok, what) => {
@@ -50,6 +51,7 @@ try {
   check(fw.length === 2 && fw.every((ms) => ms >= UPLOAD_FIRST_MS && ms < PREPARE_MS), `one input: the time to first word leaves the upload out (got ${fw.join(", ")}; upload ${PREPARE_MS} ms)`);
   check(/upload \(before the click, not in the times above\): cold \d+ ms · median \d+ ms · worst \d+ ms/.test(one.stdout), "one input: a cold · median · worst line for the upload");
   check(!one.stdout.includes("Note: --file sends"), "a local page: no note that the file leaves the machine");
+  check(one.stdout.split(SHARED).length === 2, `shared profile: said once in the terminal (${one.stdout.split(SHARED).length - 1} times)`);
 
   // Known limit: work that changes nothing on the page for longer than --settle-ms isn't waited
   // for. The upload time then ends early; the click still waits for the button to be enabled, and
@@ -77,6 +79,7 @@ try {
   const html = picked.code === 0 ? readFileSync(reportPath, "utf8") : "";
   check(/<dt>Upload<\/dt><dd class="wrap"><code>upload-sample\.png<\/code> set on <code>&lt;input type=&quot;file&quot; id=&quot;other-file&quot;&gt;<\/code> after the page loaded, before the steps and the click; upload \(before the click, not in the times above\): cold \d+ ms · worst \d+ ms<\/dd>/.test(html),
     "--file-input: the report's Upload row names the file, the input and the upload time");
+  check(html.split(SHARED).length === 2, "shared profile: said once in the HTML report");
   check(picked.code === 0 && picked.stdout.includes('--file: using --file-input "#other-file", <input type="file" id="other-file">') && uploads(picked.stdout).length === 1,
     `--file-input: uses the named input (stderr: ${picked.stderr.trim() || "none"})`);
 

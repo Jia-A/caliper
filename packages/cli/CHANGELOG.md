@@ -17,6 +17,7 @@
 
 ### Changed
 
+- **The terminal and the HTML report say once that all runs share one browser profile**: anything the app saves (history, galleries, drafts) carries over from run 1 to later runs. Run 1 is a first visit; later runs include what earlier runs saved. This was already so (one browser context per audit, a new page per run); found on a real app whose gallery, saved in the browser, gave run 2 a second "Read stamp" button. No behaviour change. Tested with `npm run test:upload`.
 - **The opening "triggers the AI feature up to N times" line counts every run.** It now counts Ghost Tokens' walk-away run (`--ghost-tokens`, with or without `--stop`), and with `--file` it says how many uploads happen (one per page load: `--double` clicks twice in one load). Found on a fixture run: `--stop --double --ghost-tokens` said "up to 5 times" and ran 6. Tested with `npm run test:loadhints` (each flag combination) and `npm run test:upload` (the printed line matches the uploads seen).
 - **The "no AI call" reason** now names all three ways to give caliper-timings the AI call: autoMarks with the model's host as an AI host, `aiBindings`, or `run.aiCall()`.
 - **Ghost Tokens' footnote** says how usage arrives: at the end of a call, as a running count with every event (Gemini), or as per-chunk deltas that are summed, with a final total (Workers AI). Tested with `npm run test:ghost`.

@@ -30,6 +30,10 @@ export interface ReportReply {
 
 export type ReportRun = Breakdown & { run: number; total: number; reply: ReportReply }; // run: 1-based number, 1 = cold
 
+// Said once in the terminal and once in the report: every run (timed, extra, marked) is a new page
+// in one browser context, so what the app stores carries over.
+export const SHARED_PROFILE = "All runs share one browser profile: anything the app saves (history, galleries, drafts) carries over from run 1 to later runs. Run 1 is a first visit; later runs include what earlier runs saved.";
+
 export interface ReportInput {
   url: string;
   measure: Measure | undefined; // undefined for a chat run sent with Enter
@@ -117,6 +121,7 @@ export function renderReport({ url, measure, chat, output, steps, startedAt, sum
         unidentified.length > requestFailed.length ? ` (${unidentified.filter((n) => !requestFailed.includes(n)).map((n) => `run ${n}`).join(", ")}: AI request not identified, timing inconclusive)` : "",
       ].join("")}</dd>
     </dl>
+    <p class="muted">${esc(SHARED_PROFILE)}</p>
   </header>
 
   <section aria-labelledby="verdict-h" class="verdict-box">

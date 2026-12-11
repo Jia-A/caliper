@@ -64,7 +64,7 @@ Every audit that finishes writes `caliper-report.html` in the current directory.
 - [Flags reference](https://caliper-audit.vercel.app/docs/cli/flags)
 - [caliper-timings: install and token setup](https://caliper-audit.vercel.app/docs/timings/install)
 
-**Limits:** Chromium only · HTTP, not WebSockets · timings, not a diagnosis · Pre-Flight Time and Ghost Tokens need caliper-timings to see the AI call: a `fetch()` (autoMarks), Workers AI's `env.AI` (aiBindings, caliper-timings 0.7.1), or one the app labels with `run.aiCall()` · `--file` uploads through the page's own `<input type="file">` only, set before any `--step` (no drag-and-drop-only uploads, no frames). [Known limits](https://caliper-audit.vercel.app/docs/cli/known-limits)
+**Limits:** Chromium only · HTTP, not WebSockets · timings, not a diagnosis · Pre-Flight Time and Ghost Tokens need caliper-timings to see the AI call: a `fetch()` (autoMarks), Workers AI's `env.AI` (aiBindings, caliper-timings 0.7.1), or one the app labels with `run.aiCall()` · `--file` uploads through the page's own `<input type="file">` only, set before any `--step` (no drag-and-drop-only uploads, no frames) · all runs share one browser profile, so what the app saves (history, galleries, drafts) carries over: run 1 is a first visit. [Known limits](https://caliper-audit.vercel.app/docs/cli/known-limits)
 
 ## How it was built
 
