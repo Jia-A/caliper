@@ -91,6 +91,8 @@ try {
 
   // The extra runs re-upload too: --stop, --double and --ghost-tokens' walk-away run.
   const extras = await audit([`${server.url}/upload?prepare=300`, "--file", png, "--measure", "^Analyse$", "--output", "#out", "--runs", "1", "--stop", "^Stop$", "--double", "--ghost-tokens"]);
+  check(extras.stdout.includes("This audit triggers the AI feature up to 5 times (1 timed + 1 Stop check + 2 double-send + 1 walk-away), and uploads --file 4 times (once per page load)."),
+    "--stop --double --ghost-tokens with --file: the opening line counts every run and every upload");
   check(extras.code === 0, `--stop --double --ghost-tokens with --file: completes (stderr: ${extras.stderr.trim() || "none"})`);
   const labels = [...extras.stdout.matchAll(/^ {2}(\S[^:\n]*): upload took \d+ ms/gm)].map((m) => m[1]);
   check(uploads(extras.stdout).length === 4 && ["Stop run", "double-send run", "walk-away run"].every((l) => labels.includes(l)),

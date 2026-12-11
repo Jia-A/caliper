@@ -94,15 +94,21 @@ export function buttonHints({ seen, unnamed = [], selectorFlag = "--measure-sele
 // AI feature, counting every click that sends (the Stop check sends once; double-send clicks the
 // trigger twice; the canary run sends once). null with only the timed runs. "up to": a run that
 // fails earlier sends nothing.
-export function triggerLine({ runs, marked, stop, double, canary }: { runs: number; marked: number; stop: boolean; double: boolean; canary: boolean }): string | null {
+// Every run that will happen. --double clicks twice in one page load; --ghost-tokens adds its
+// walk-away run (its Stop run is the --stop run); --file uploads once per page load.
+export function triggerLine({ runs, marked, stop, double, canary, walkAway = false, uploads = false }: { runs: number; marked: number; stop: boolean; double: boolean; canary: boolean; walkAway?: boolean; uploads?: boolean }): string | null {
   const parts = [
     `${runs} timed`,
     ...(marked ? [`${marked} marked`] : []),
     ...(stop ? ["1 Stop check"] : []),
     ...(double ? ["2 double-send"] : []),
     ...(canary ? ["1 canary"] : []),
+    ...(walkAway ? ["1 walk-away"] : []),
   ];
-  if (parts.length === 1) return null;
-  const total = runs + marked + (stop ? 1 : 0) + (double ? 2 : 0) + (canary ? 1 : 0);
-  return `This audit triggers the AI feature up to ${total} times (${parts.join(" + ")}).`;
+  if (parts.length === 1 && !uploads) return null;
+  const extra = (stop ? 1 : 0) + (canary ? 1 : 0) + (walkAway ? 1 : 0);
+  const total = runs + marked + extra + (double ? 2 : 0);
+  const loads = runs + marked + extra + (double ? 1 : 0);
+  const times = (n: number) => `${n} time${n === 1 ? "" : "s"}`;
+  return `This audit triggers the AI feature up to ${times(total)} (${parts.join(" + ")})${uploads ? `, and uploads --file ${times(loads)} (once per page load)` : ""}.`;
 }

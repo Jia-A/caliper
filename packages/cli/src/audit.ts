@@ -192,7 +192,7 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
   }
 
   // The endpoint isn't known until the runs pick it, so this counts triggers, not requests.
-  const triggers = triggerLine({ runs, marked: serverTimings?.runs ?? 0, stop: !!stop, double: !!double, canary: !!(canary || canaryInput) });
+  const triggers = triggerLine({ runs, marked: serverTimings?.runs ?? 0, stop: !!stop, double: !!double, canary: !!(canary || canaryInput), walkAway: !!ghost, uploads: !!files });
   if (triggers) console.log(triggers);
 
   const browser = await launchChromium({ headless: !headed });
