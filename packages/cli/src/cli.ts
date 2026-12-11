@@ -121,7 +121,10 @@ const USAGE = `Usage:
       Work that changes nothing on the page for longer than --settle-ms isn't
       waited for (raise --settle-ms): the upload time then ends early, and the
       click's wait for a disabled --measure button is in neither number.
-      Several --file paths need an input with the multiple attribute. On a page that
+      Several --file paths need an input with the multiple attribute. A file that
+      doesn't match the input's accept is named as soon as it's set; if --measure then
+      stays disabled for --timeout, Caliper stops and says the page may have rejected
+      the file. On a page that
       isn't on a local address, Caliper notes that the file is sent to that server
       on every run: on an app that isn't yours, keep to 3 runs. Tested in click runs
       with --stop, --double and --ghost-tokens; not yet with --prompt, --canary or

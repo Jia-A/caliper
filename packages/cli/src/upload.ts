@@ -13,6 +13,9 @@ export interface FileOptions {
 export interface UploadTiming {
   input: string; // how the input was named, e.g. `<input type="file" accept="image/*">`
   ms: number;
+  accept: string; // the input's accept attribute ("" when it has none)
+  // Files that don't match accept, as the browser names and types them: `notes.txt (text/plain)`.
+  mismatched: string[];
 }
 
 const describe = (el: { id: string; name: string; accept: string; multiple: boolean }) =>
@@ -85,11 +88,20 @@ export async function setFiles(page: Page, files: FileOptions, settleMs: number,
       throw new CliError(`Couldn't set --file on ${describe(el)}: ${messageOf(err).split("\n")[0]!.trim()}`);
     }
     const setDone = Date.now();
+    // Each file against accept, by the rule the browser's own file picker uses (a MIME type, type/*,
+    // or a .extension), from the names and types the browser gave the files.
+    const mismatched = await locator.evaluate((input) => {
+      const el = input as HTMLInputElement;
+      const rules = (el.getAttribute("accept") ?? "").split(",").map((a) => a.trim().toLowerCase()).filter(Boolean);
+      if (!rules.length) return [];
+      const ok = (f: File) => rules.some((a) => (a.startsWith(".") ? f.name.toLowerCase().endsWith(a) : a.endsWith("/*") ? f.type.startsWith(a.slice(0, -1)) : f.type === a));
+      return [...(el.files ?? [])].filter((f) => !ok(f)).map((f) => `${f.name} (${f.type || "no type"})`);
+    });
     for (;;) {
       const lastChange = await page.evaluate(() => (window as unknown as { __caliperUploadChange: number }).__caliperUploadChange);
       const last = Math.max(setDone, lastChange, lastRequestEnd);
       const now = Date.now();
-      if (open.size === 0 && now - last >= settleMs) return { input: describe(el), ms: Math.max(0, Math.round(last - t0)) };
+      if (open.size === 0 && now - last >= settleMs) return { input: describe(el), ms: Math.max(0, Math.round(last - t0)), accept: el.accept, mismatched };
       if (now - t0 > timeout) {
         throw new CliError(
           `The page didn't settle within ${timeout} ms of setting --file on ${describe(el)}: ` +

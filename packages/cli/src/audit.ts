@@ -212,7 +212,12 @@ export async function audit({ url, measure, output, steps, runs, headed, auth, t
     const note = files ? uploadNote(url, files) : null;
     if (note) console.log(note);
     let inputSaid: string | null = null;
+    let mismatchSaid = false;
     const sayInput = (u: UploadTiming) => {
+      if (u.mismatched.length && !mismatchSaid) {
+        mismatchSaid = true;
+        console.log(`--file: ${u.mismatched.join(", ")} doesn't match the file input's accept="${u.accept}"; the page may reject it.`);
+      }
       if (inputSaid !== null || !files) return;
       inputSaid = u.input;
       console.log(`--file: using ${files.input !== undefined ? `--file-input "${files.input}"` : "the page's only file input"}, ${u.input}; each run sets ${files.paths.length > 1 ? `${files.paths.length} files` : "the file"} again, then waits until the page settles`);
@@ -1306,9 +1311,10 @@ function replyFirstByte(r: RequestTiming, wire: Wire): number | null {
 // Loads the page, clicks the --step buttons and installs the watcher. Returns the --measure
 // button, ready to click.
 async function prepareRun(page: Page, { url, measure, output, steps, timeout, settleMs, files, onUpload }: MeasureOptions): Promise<Locator> {
-  await loadAndStep(page, url, steps, timeout, files && { files, settleMs, onUpload });
+  const upload = await loadAndStep(page, url, steps, timeout, files && { files, settleMs, onUpload });
 
   const target = await findMeasure(page, measure!, timeout);
+  if (upload) await enabledAfterUpload(target, measureFlag(measure!), upload, timeout);
 
   // A bad selector would throw inside the rAF loop and hang the run, so check it up front.
   await checkSelector(page, output, "--output");
@@ -1404,19 +1410,21 @@ async function loadAndStep(
   steps: Measure[],
   timeout: number,
   upload?: { files: FileOptions; settleMs: number; onUpload?: (u: UploadTiming) => void }
-): Promise<void> {
+): Promise<UploadTiming | null> {
   try {
     await page.goto(url);
   } catch (err) {
     // Playwright errors carry a multi-line call log; the first line is the message.
     throw new PageLoadError(messageOf(err).split("\n")[0]!.trim());
   }
-  if (upload) upload.onUpload?.(await setFiles(page, upload.files, upload.settleMs, timeout));
+  const uploaded = upload ? await setFiles(page, upload.files, upload.settleMs, timeout) : null;
+  if (uploaded) upload!.onUpload?.(uploaded);
 
   for (const step of steps) {
     const target = "name" in step ? await findButton(page, step.name, "--step", timeout) : await findBySelector(page, step.selector, "--step-selector", timeout);
     await target.click();
   }
+  return uploaded;
 }
 
 async function checkSelector(page: Page, selector: string, flag: string): Promise<void> {
@@ -2593,6 +2601,20 @@ function withButtonHints(err: ButtonNotFoundError, url: string, auth: string | u
 }
 
 const runLabel = (i: number) => (i === 1 ? `run ${i} (cold)` : `run ${i}`);
+
+// After --file, a --measure button the page keeps disabled usually means it rejected the file. Wait
+// for it to be enabled within --timeout, else say so (with any accept mismatch), not a bare
+// click timeout.
+async function enabledAfterUpload(target: Locator, flag: string, upload: UploadTiming, timeout: number): Promise<void> {
+  const start = Date.now();
+  while (!(await target.isEnabled())) {
+    if (Date.now() - start >= timeout) {
+      const why = upload.mismatched.length ? ` (${upload.mismatched.join(", ")} doesn't match accept="${upload.accept}")` : "";
+      throw new CliError(`${flag} stayed disabled for ${timeout} ms after --file was set: the page may have rejected the file${why}.`);
+    }
+    await sleep(100);
+  }
+}
 
 // --file: cold (run 1) · median (warm runs) · worst (every run), like the time to first word.
 function formatUploads(uploads: Map<number, number>): string | null {

@@ -64,8 +64,8 @@
 //   buffered  text/event-stream, but every event in one write after 300 ms
 // For a page that renders no frames (requestAnimationFrame never calls back): /norender
 // For upload-then-analyse (--file): /upload (upload-page.html; ?inputs=0|1|2, ?prepare=<ms>) and
-//   /upload/analyse (POST SSE: the first token UPLOAD_FIRST_MS after the request, then UPLOAD_TOKENS
-//   tokens UPLOAD_TOKEN_MS apart)
+//   /upload/analyse (POST SSE: the first token, "<n> files, <bytes> bytes:" as the page sent them,
+//   UPLOAD_FIRST_MS after the request, then UPLOAD_TOKENS tokens UPLOAD_TOKEN_MS apart)
 // Run on its own with `node test/fixtures/server.mjs [port]`, or import startFixtureServer().
 
 import { readFileSync } from "node:fs";
@@ -226,13 +226,13 @@ export const PROMPT_SIZES = { messages: [{ role: "system", bytes: 2310 }, { role
 export const GENERIC_PROBLEM = 'mark name "db-start" rejected — use a letter, then up to 63 letters, digits or _ (e.g. dbStart)';
 
 // /upload/analyse: a mock analysis of the uploaded file, streamed. Stops writing once the client goes.
-async function uploadReply(res) {
+async function uploadReply(res, { files = 0, bytes = 0 } = {}) {
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
   let gone = false;
   res.on("close", () => (gone = true));
   await sleep(UPLOAD_FIRST_MS);
   for (let i = 0; i < UPLOAD_TOKENS && !gone; i++) {
-    res.write(`data: ${JSON.stringify({ text: `${i === 0 ? "The file shows" : ` word${i}`}` })}\n\n`);
+    res.write(`data: ${JSON.stringify({ text: `${i === 0 ? `${files} file${files === 1 ? "" : "s"}, ${bytes} bytes:` : ` word${i}`}` })}\n\n`);
     await sleep(UPLOAD_TOKEN_MS);
   }
   if (!gone) res.end("data: [DONE]\n\n");
@@ -387,8 +387,13 @@ export function startFixtureServer(port = 0, { caliperToken = null, caliperStatu
       return;
     }
     if (path === "/upload/analyse" && req.method === "POST") {
-      req.resume();
-      void uploadReply(res);
+      let body = "";
+      req.on("data", (d) => (body += d));
+      req.on("end", () => {
+        let sent = {};
+        try { sent = JSON.parse(body); } catch {}
+        void uploadReply(res, sent);
+      });
       return;
     }
     if (path === "/shape/reply" && req.method === "POST") {

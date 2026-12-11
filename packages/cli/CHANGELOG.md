@@ -13,6 +13,7 @@
   - Not supported: inputs inside frames, and uploads by drag-and-drop or the File System Access picker with no file input.
   - Not tested yet with `--prompt`, `--canary` or `--server-timings`.
   - Several `--file` paths need an input with the `multiple` attribute.
+- **`--file` and a file the page may reject:** when a file doesn't match the file input's `accept` (by the rule the browser's own file picker uses, from the name and type the browser gives the file), Caliper says so as soon as the file is set. If the `--measure` button then stays disabled for `--timeout`, it stops with "stayed disabled … after --file was set: the page may have rejected the file" and the mismatch, not a bare click timeout. Also tested with `npm run test:upload`: a PDF, two files on a `multiple` input (both reach the page), and a generated 20 MB file (upload 425 ms on the local fixture; the page received every byte).
 
 ### Changed
 

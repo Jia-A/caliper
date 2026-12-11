@@ -7,7 +7,8 @@
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startFixtureServer, UPLOAD_FIRST_MS } from "./fixtures/server.mjs";
@@ -16,6 +17,7 @@ const run = promisify(execFile);
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const auth = fileURLToPath(new URL("./fixtures/empty-auth.json", import.meta.url));
 const png = fileURLToPath(new URL("./fixtures/upload-sample.png", import.meta.url));
+const pdf = fileURLToPath(new URL("./fixtures/upload-sample.pdf", import.meta.url));
 const PREPARE_MS = 1500;
 
 let failed = 0;
@@ -98,6 +100,44 @@ try {
   check(uploads(extras.stdout).length === 4 && ["Stop run", "double-send run", "walk-away run"].every((l) => labels.includes(l)),
     `--stop --double --ghost-tokens with --file: every extra run re-uploads, each said (got ${uploads(extras.stdout).length}: ${labels.join(", ")})`);
   check(/stop check\s+\S/.test(extras.stdout) && /double-send check\s+\S/.test(extras.stdout) && /ghost tokens check\s+\S/.test(extras.stdout), "--stop --double --ghost-tokens with --file: each check reports");
+  // Coverage. The first word the page shows says what it sent: "<n> files, <bytes> bytes:".
+  const firstWordShows = (stdout) => /first word shows\s+"([^"]*)"/.exec(stdout)?.[1] ?? "";
+  const ACCEPT = encodeURIComponent("image/*,application/pdf");
+  const scratch = mkdtempSync(join(tmpdir(), "caliper-upload-files-"));
+
+  // A PDF on an input that accepts images and PDFs.
+  const asPdf = await audit([`${server.url}/upload?accept=${ACCEPT}`, "--file", pdf, "--measure", "^Analyse$", "--output", "#out", "--runs", "1"]);
+  check(asPdf.code === 0 && uploads(asPdf.stdout).length === 1 && firstWordShows(asPdf.stdout).startsWith(`1 file, ${statSync(pdf).size} bytes`),
+    `PDF: uploaded and timed (upload ${uploads(asPdf.stdout).join(", ")} ms; page sent "${firstWordShows(asPdf.stdout)}"; stderr: ${asPdf.stderr.trim() || "none"})`);
+
+  // Two files on a multiple input: both reach the page.
+  const both = await audit([`${server.url}/upload?multiple=1`, "--file", png, "--file", pdf, "--measure", "^Analyse$", "--output", "#out", "--runs", "1"]);
+  check(both.code === 0 && both.stdout.includes("each run sets 2 files again") && firstWordShows(both.stdout).startsWith(`2 files, ${statSync(png).size + statSync(pdf).size} bytes`),
+    `two files on a multiple input: both sent (page sent "${firstWordShows(both.stdout)}"; stderr: ${both.stderr.trim() || "none"})`);
+  // Two files on an input without multiple: stopped before setting anything.
+  const notMultiple = await audit([`${server.url}/upload`, "--file", png, "--file", pdf, "--measure", "^Analyse$", "--output", "#out", "--runs", "1"]);
+  check(notMultiple.code !== 0 && notMultiple.stderr.includes('--file was given 2 times, but <input type="file" id="file"> takes one file (no multiple attribute).'),
+    `two files, no multiple: a clear error (stderr: ${notMultiple.stderr.trim()})`);
+
+  // A ~20 MB file, generated here and never committed.
+  const big = join(scratch, "big-20mb.bin");
+  writeFileSync(big, randomBytes(20 * 1024 * 1024));
+  const large = await audit([`${server.url}/upload`, "--file", big, "--measure", "^Analyse$", "--output", "#out", "--runs", "1"]);
+  check(large.code === 0 && uploads(large.stdout).length === 1 && firstWordShows(large.stdout).startsWith(`1 file, ${20 * 1024 * 1024} bytes`),
+    `20 MB file: uploaded and timed (upload ${uploads(large.stdout).join(", ")} ms; page sent "${firstWordShows(large.stdout)}"; stderr: ${large.stderr.trim() || "none"})`);
+
+  // A file whose type doesn't match accept: the page rejects it and keeps Analyse disabled. Caliper
+  // says so, with the mismatch, instead of a bare timeout.
+  const txt = join(scratch, "notes.txt");
+  writeFileSync(txt, "plain text, not an image\n");
+  const rejected = await audit([`${server.url}/upload?accept=${ACCEPT}`, "--file", txt, "--measure", "^Analyse$", "--output", "#out", "--runs", "1"]);
+  check(rejected.stdout.includes('--file: notes.txt (text/plain) doesn\'t match the file input\'s accept="image/*,application/pdf"; the page may reject it.'),
+    `type mismatch: said as soon as the file is set (stdout: ${rejected.stdout.split("\n").filter((l) => l.includes("--file")).join(" | ")})`);
+  check(rejected.code !== 0 && rejected.stderr.includes('--measure "^Analyse$" stayed disabled for 15000 ms after --file was set: the page may have rejected the file (notes.txt (text/plain) doesn\'t match accept="image/*,application/pdf").'),
+    `type mismatch: a clear stop, not a bare timeout (stderr: ${rejected.stderr.trim()})`);
+  check(!rejected.stderr.includes("locator.click"), "type mismatch: no bare Playwright timeout");
+  // A matching file: no mismatch note.
+  check(!asPdf.stdout.includes("doesn't match"), "PDF on an input that accepts PDFs: no mismatch note");
 } finally {
   await server.close();
 }
