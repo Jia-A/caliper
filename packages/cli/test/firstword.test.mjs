@@ -6,15 +6,13 @@
 // the image, the hidden tooltip nor your bubble's "Me" is counted.
 // Run with `npm run test:firstword` (builds first).
 
-import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { AVATAR_TEXT_MS, startFixtureServer } from "./fixtures/server.mjs";
+import { runCli } from "./runcli.mjs";
 
-const run = promisify(execFile);
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const auth = fileURLToPath(new URL("./fixtures/empty-auth.json", import.meta.url));
 const PROMPT = "What's the weather on Mars right now?";
@@ -42,12 +40,9 @@ let stdout = "";
 try {
   const args = [cli, "audit", `${server.url}/avatar`, "--input", "#msg", "--prompt", PROMPT, "--output", "#messages", "--request", "POST /avatar/stream",
     "--runs", "2", "--auth", auth, "--settle-ms", "500", "--timeout", "15000", "--report", report];
-  try {
-    ({ stdout } = await run(process.execPath, args, { timeout: 120_000 }));
-  } catch (err) {
-    stdout = err.stdout ?? "";
-    console.error(`caliper exited with an error\n${err.stderr ?? err.message}`);
-  }
+  const out = await runCli(args);
+  stdout = out.stdout;
+  if (out.code !== 0) console.error(`caliper ${out.killed ? "was killed at the limit (hung)" : "exited with an error"}\n${out.stderr}`);
 
   const blocks = runBlocks(stdout);
   check(blocks.length === 2, `2 runs reported (got ${blocks.length})`);
@@ -92,13 +87,9 @@ process.exitCode = failures.length ? 1 : 0;
     }
   };
   const audit = async (path, timeout) => {
-    try {
-      const { stdout, stderr } = await run(process.execPath, [cli, "audit", `${srv.url}${path}`, "--prompt", "Explain how a rainbow forms.", "--output", ".chat-area",
-        "--runs", "2", "--auth", auth, "--settle-ms", "500", "--timeout", String(timeout), "--no-report"], { timeout: 120_000 });
-      return { code: 0, out: `${stdout}${stderr}` };
-    } catch (err) {
-      return { code: err.code ?? 1, out: `${err.stdout ?? ""}${err.stderr ?? ""}` };
-    }
+    const { code, stdout, stderr } = await runCli([cli, "audit", `${srv.url}${path}`, "--prompt", "Explain how a rainbow forms.", "--output", ".chat-area",
+      "--runs", "2", "--auth", auth, "--settle-ms", "500", "--timeout", String(timeout), "--no-report"]);
+    return { code, out: `${stdout}${stderr}` };
   };
   try {
     const ok = await audit("/gemini", 15000);

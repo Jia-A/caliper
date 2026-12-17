@@ -54,7 +54,7 @@ test("N/A whenever the server side can't be seen, never a pass", () => {
   assert.deepEqual(r.parts[1]!.lines[0], { text: "browser: not visible — Chrome reports nothing for a request once the page is left", label: null });
   const notCancelled = describeGhost([stop(null, { cancelledAfterMs: null, bytesAfterStop: 4200 })], NO_PRICE, RETEST);
   assert.deepEqual(notCancelled.parts[0]!.lines[0], { text: "browser: didn't cancel the AI request; 4200 bytes arrived after Stop", label: "measured" });
-  assert.equal(describeGhost([leave(server(null))], NO_PRICE, RETEST).parts[0]!.why, "no AI call in the server record (needs autoMarks: true, with the model's host as an AI host). If your AI call uses a platform binding instead of fetch, auto-marks can't see it yet.");
+  assert.equal(describeGhost([leave(server(null))], NO_PRICE, RETEST).parts[0]!.why, "no AI call in the server record (needs autoMarks: true with the model's host as an AI host, aiBindings for a platform binding such as Workers AI's env.AI, or run.aiCall()).");
   assert.equal(describeGhost([leave("HTTP 404")], NO_PRICE, RETEST).parts[0]!.why, "the server record couldn't be read: HTTP 404");
   const before = server(call({ end: 400, format: "openai-chat", textChars: 50 }));
   assert.equal(describeGhost([leave(before)], NO_PRICE, RETEST).parts[0]!.why, "the AI call finished 200 ms before the server saw the client leave");
@@ -164,10 +164,11 @@ test("things to check follow the evidence, never 'the cause'; fix, read more and
   assert.deepEqual(route.readMore, [READ_MORE.aiSdk]);
   assert.equal(route.retest, RETEST);
 
-  const platform = describeGhost([stop(server(call({ end: 3200, format: "openai-chat", textChars: 10 }), { clientGone: null, goneVia: null, problems: ["client disconnect not confirmed on Workers: …"] }))], NO_PRICE, RETEST);
-  assert.equal(platform.thingsToCheck[0], "The browser cancelled the request, but the server never saw the client leave: the platform may not pass the disconnect on (on Cloudflare Workers: a compatibility date of 2026-11-17 or later, or enable_request_signal).");
+  const platform = describeGhost([stop(server(call({ end: 3200, format: "openai-chat", textChars: 10 }), { clientGone: null, goneVia: null, runtime: "workers", problems: [WORKERS_UNCONFIRMED] }))], NO_PRICE, RETEST);
+  assert.equal(platform.thingsToCheck[0], "The browser cancelled the request, but the server got no signal that the user left.");
+  assert.equal(platform.thingsToCheck.at(-1), COMPAT_LINE);
   assert.deepEqual(platform.readMore, [READ_MORE.workers]);
-  assert.ok(platform.parts[0]!.lines.some((l) => l.text === "server says: client disconnect not confirmed on Workers: …"));
+  assert.ok(platform.parts[0]!.lines.some((l) => l.text === `server says: ${WORKERS_UNCONFIRMED}`));
 
   const hides = describeGhost([stop(null, { cancelledAfterMs: null, bytesAfterStop: 4200 })], NO_PRICE, RETEST);
   assert.deepEqual(hides.thingsToCheck, ["The browser didn't cancel the AI request after Stop: the Stop button may only hide the text instead of aborting the request."]);
@@ -177,6 +178,42 @@ test("things to check follow the evidence, never 'the cause'; fix, read more and
   assert.deepEqual(fine.thingsToCheck, []);
   assert.equal(fine.fix, null);
   for (const r of [route, platform, hides, fine]) assert.ok(!JSON.stringify(r).toLowerCase().includes("the cause"));
+});
+
+const WORKERS_UNCONFIRMED = "client disconnect not confirmed on Workers: needs compatibility date 2026-11-17 or later, or enable_request_signal (pass requestSignal: true once it's on)";
+const COMPAT_LINE = "On Cloudflare Workers, request.signal needs a compatibility date of 2026-11-17 or later, or enable_request_signal; this app's server record says neither was confirmed.";
+
+test("no disconnect signal reached the server: say so plainly, list what to check, name no single reason", () => {
+  // As measured on a Workers route that reads the model's stream to its end before answering, with
+  // requestSignal: true: the page was left mid-read, no goneSignals, the call ran to its end.
+  const ranOn = server(call({ end: 9025, format: "workers-ai", usage: { inputTokens: 46, outputTokens: 282 }, textChars: 1500 }), { clientGone: null, goneVia: null, runtime: "workers" });
+  const r = describeGhost([leave(ranOn)], NO_PRICE, RETEST);
+  assert.deepEqual(r.thingsToCheck, [
+    "The page was left, but the server got no signal that the user left.",
+    "Is the answer collected on the server before it's sent? A runtime can cancel an answer streamed straight through when the user leaves; an answer collected first isn't cancelled that way.",
+    "Does the runtime fire request.signal for this kind of route?",
+    "Is the model call given an abort signal?",
+    "The record can't show which of these, if any, is why.",
+  ]);
+  assert.equal(r.fix, null, "no fix is named when the record can't tell which one it is");
+  assert.deepEqual(r.readMore, []);
+  const text = JSON.stringify(r);
+  assert.ok(!text.includes("compatibility date"), "Workers, but the app confirmed request.signal is on: the date isn't relevant");
+  assert.ok(!text.includes("may not pass the disconnect on"), "the old fixed recipe is gone");
+
+  // Not on Workers (no runtime in the record): never a Workers line, even with a Workers-like problem.
+  const elsewhere = describeGhost([leave(server(ranOn.call, { clientGone: null, goneVia: null, problems: [WORKERS_UNCONFIRMED] }))], NO_PRICE, RETEST);
+  assert.ok(!elsewhere.thingsToCheck.includes(COMPAT_LINE));
+  // Workers and the record says request.signal wasn't confirmed: the date is relevant.
+  const unconfirmed = describeGhost([leave(server(ranOn.call, { clientGone: null, goneVia: null, runtime: "workers", problems: [WORKERS_UNCONFIRMED] }))], NO_PRICE, RETEST);
+  assert.equal(unconfirmed.thingsToCheck.at(-1), COMPAT_LINE);
+  assert.deepEqual(unconfirmed.readMore, [READ_MORE.workers]);
+});
+
+test("parseGhostRecord keeps the record's runtime, only when it's one it knows", () => {
+  assert.equal((parseGhostRecord({ runtime: "workers" }) as GhostServer).runtime, "workers");
+  assert.equal((parseGhostRecord({ runtime: "deno" }) as GhostServer).runtime, undefined);
+  assert.equal((parseGhostRecord({}) as GhostServer).runtime, undefined);
 });
 
 test("the verdict line: score, why, tokens and cost", () => {
@@ -194,7 +231,7 @@ test("a stopped call's usage (a running count, as Gemini sends) is priced as wha
   assert.ok(describeGhost([leave(aborted)], { in: 1, out: 1, currency: "$" }, RETEST).parts[0]!.lines.some((l) => l.text.startsWith("the usage the provider reported before the call stopped cost")));
   const { footnotes } = describeGhost([stop(stopped)], NO_PRICE, RETEST);
   assert.ok(!footnotes.some((f) => f.includes("once per call")), "Gemini sends a running count, not once per call");
-  assert.ok(footnotes.some((f) => f.startsWith("Ghost tokens are an estimate: a provider's usage is sent at the end of a call, or as a running count with every event (Gemini),")));
+  assert.ok(footnotes.some((f) => f.startsWith("Ghost tokens are an estimate: a provider's usage arrives at the end of a call, as a running count with every event (Gemini), or as per-chunk deltas that are summed, with a final total (Workers AI),")), footnotes.join("\n"));
 });
 
 test("footnotes: the provisional scale and how tokens are estimated", () => {
@@ -216,4 +253,18 @@ test("parseGhostRecord: the server record's clientGone and its first AI call, nu
   assert.equal(parseGhostRecord({ id: "x", marks: {} }).toString(), "[object Object]");
   assert.equal((parseGhostRecord({ id: "x", marks: {} }) as GhostServer).call, null);
   assert.equal(parseGhostRecord("nope"), "the record isn't an object");
+});
+
+test("a binding call (Workers AI's env.AI) is read as the AI call, exactly like an AI fetch", () => {
+  const raw = { id: "x", marks: {}, clientGone: 600, goneVia: "response cancelled", calls: [{ n: 1, kind: "binding", binding: "AI", model: "@cf/v/m", ai: true, start: 5, resolved: 90, firstBytes: 120, bodyTracked: true, bytes: 4000, cancelled: 610, bytesAtGone: 900, bytesAfterGone: 0, endAfterGoneMs: 10, format: "workers-ai", usage: { inputTokens: 36, outputTokens: 7 }, textChars: 30, textCharsAfterGone: 0 }] };
+  const parsed = parseGhostRecord(raw);
+  assert.ok(typeof parsed !== "string");
+  assert.deepEqual({ cancelled: parsed.call?.cancelled, bytesAtGone: parsed.call?.bytesAtGone, format: parsed.call?.format, usage: parsed.call?.usage }, { cancelled: 610, bytesAtGone: 900, format: "workers-ai", usage: { inputTokens: 36, outputTokens: 7 } });
+  const r = describeGhost([stop(parsed)], NO_PRICE, RETEST);
+  assert.equal(r.score, "good");
+});
+
+test("no AI call: the reason names all three ways to label one", () => {
+  const r = describeGhost([stop(server(null))], NO_PRICE, RETEST);
+  assert.match(r.verdict, /no AI call in the server record \(needs autoMarks: true with the model's host as an AI host, aiBindings for a platform binding such as Workers AI's env\.AI, or run\.aiCall\(\)\)/);
 });

@@ -18,4 +18,4 @@ export {
 export { CaliperRun, type RunOptions } from "./run.ts";
 export { MemoryStore } from "./memoryStore.ts";
 export { tokenMatches } from "./token.ts";
-export { uninstallAutoMarks, AI_HOSTS, type AsyncLocalStorageClass } from "./autoMarks.ts";
+export { uninstallAutoMarks, uninstallAiBindings, AI_HOSTS, type AsyncLocalStorageClass } from "./autoMarks.ts";

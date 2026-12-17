@@ -26,27 +26,21 @@
 //       regex), and nothing with --no-report.
 // Run with `npm run test:auth` (builds first).
 
-import { execFile } from "node:child_process";
 import { existsSync, mkdtempSync, realpathSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { startFixtureServer } from "./fixtures/server.mjs";
+import { runCli } from "./runcli.mjs";
 
-const execFileAsync = promisify(execFile);
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const NO_SESSION = "No --auth given: running without a saved session.";
 const timedRuns = (stdout) => (stdout.match(/^run \d.*\s\d+ ms$/gm) ?? []).length;
 
 // Runs the CLI in `cwd`; never throws. Returns { code, stdout, stderr }.
 async function caliper(cwd, args) {
-  try {
-    const { stdout, stderr } = await execFileAsync(process.execPath, [cli, "audit", ...args], { cwd, timeout: 120_000 });
-    return { code: 0, stdout, stderr };
-  } catch (err) {
-    return { code: err.code ?? 1, stdout: err.stdout ?? "", stderr: err.stderr ?? err.message };
-  }
+  const { code, stdout, stderr } = await runCli([cli, "audit", ...args], { cwd });
+  return { code, stdout, stderr };
 }
 
 const server = await startFixtureServer();

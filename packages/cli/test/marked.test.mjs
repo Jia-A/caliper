@@ -56,16 +56,14 @@
 // no table.
 // Run with `npm run test:marked` (builds first).
 
-import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { GENERIC_PROBLEM, startFixtureServer } from "./fixtures/server.mjs";
+import { runCli } from "./runcli.mjs";
 
-const execFileAsync = promisify(execFile);
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const auth = fileURLToPath(new URL("./fixtures/empty-auth.json", import.meta.url));
 const TOKEN = `caliper-test-${randomBytes(8).toString("hex")}`;
@@ -103,14 +101,40 @@ function spanOf(record, name) {
 }
 
 // Runs the CLI; never throws. Returns { code, stdout, stderr }.
+// CALIPER_MARKED_LOG=<file> (diagnosis, off by default): each audit runs with Playwright's own log
+// (DEBUG=pw:api,pw:browser), which is taken out of the stderr the checks see and written, with the
+// audit's time, exit and last lines, as one JSON line per audit to that file. The full Playwright
+// log for an audit over 30 s, the last 8 lines otherwise; the test token is redacted. An audit
+// killed at the limit is looked at first (test/runcli.mjs, capture): <log>.hang-<ms>.sample.txt
+// and <log>.hang-<ms>.js-stack.txt next to the log, named in its line as "captured".
+const MARKED_LOG = process.env.CALIPER_MARKED_LOG;
 async function caliper(url, args, env) {
   const all = [cli, "audit", url, "--measure", "^generate$", "--output", "#out", "--settle-ms", "500", "--timeout", "15000", "--auth", auth, ...args, ...(args.includes("--report") ? [] : ["--no-report"])];
-  try {
-    const { stdout, stderr } = await execFileAsync(process.execPath, all, { timeout: 120_000, env: { ...process.env, CALIPER_TOKEN: "", ...env } });
-    return { code: 0, stdout, stderr };
-  } catch (err) {
-    return { code: err.code ?? 1, stdout: err.stdout ?? "", stderr: err.stderr ?? err.message };
+  const started = Date.now();
+  // Killed with everything it started at 120 s (test/runcli.mjs), so a hang ends there.
+  const out = await runCli(all, {
+    env: { CALIPER_TOKEN: "", ...(MARKED_LOG && { DEBUG: "pw:api,pw:browser", DEBUG_COLORS: "0" }), ...env },
+    ...(MARKED_LOG && { capture: `${MARKED_LOG}.hang-${started}` }),
+  });
+  if (MARKED_LOG) {
+    const lines = out.stderr.split("\n");
+    const pw = lines.filter((l) => / pw:(api|browser) /.test(l));
+    out.stderr = lines.filter((l) => !/ pw:(api|browser) /.test(l)).join("\n");
+    appendFileSync(MARKED_LOG, `${JSON.stringify({
+      at: new Date(started).toISOString(),
+      url: url.replace(/^http:\/\/127\.0\.0\.1:\d+/, ""),
+      ms: out.took,
+      code: out.code,
+      killed: out.killed,
+      signal: out.signal ?? null,
+      captured: out.captured,
+      stdoutTail: out.stdout.trim().split("\n").slice(-3),
+      watchdog: out.stdout.split("\n").filter((l) => l.includes("watchdog:")).concat(out.stderr.split("\n").filter((l) => l.includes("watchdog:"))),
+      stderr: out.stderr.trim().slice(0, 400),
+      pwTail: (out.took > 30_000 ? pw : pw.slice(-8)).map((l) => l.replaceAll(TOKEN, "<token>")),
+    })}\n`);
   }
+  return { code: out.code, stdout: out.stdout, stderr: out.stderr };
 }
 
 const server = await startFixtureServer(0, { caliperToken: TOKEN });

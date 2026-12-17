@@ -1,0 +1,14 @@
+{
+  "name": "caliper-fixture-workers-ai",
+  "main": "src/index.js",
+  // 2026-11-17 or later: request.signal fires when the client disconnects.
+  "compatibility_date": "2026-11-17",
+  // AsyncLocalStorage for caliper-timings' aiBindings.
+  "compatibility_flags": ["nodejs_als"],
+  // Workers AI: always remote, even under wrangler dev (each call uses Neurons).
+  "ai": { "binding": "AI", "remote": true },
+  "durable_objects": {
+    "bindings": [{ "name": "CALIPER_TIMINGS_DO", "class_name": "CaliperTimingsDO" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CaliperTimingsDO"] }]
+}

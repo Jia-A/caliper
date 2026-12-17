@@ -10,16 +10,14 @@
 // None may show a number, a streaming verdict or advice.
 // Run with `npm run test:failed` (builds first).
 
-import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { startFixtureServer } from "./fixtures/server.mjs";
+import { runCli } from "./runcli.mjs";
 
-const run = promisify(execFile);
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const auth = fileURLToPath(new URL("./fixtures/empty-auth.json", import.meta.url));
 
@@ -51,13 +49,9 @@ try {
     const report = join(dir, `report-${i}.html`);
     const args = [cli, "audit", `${server.url}${c.path}`, "--input", "#msg", "--prompt", "hello", "--output", "#messages",
       ...c.args, "--runs", "2", "--auth", auth, "--settle-ms", "500", "--timeout", "8000", "--report", report];
-    let stdout = "";
-    try {
-      ({ stdout } = await run(process.execPath, args, { timeout: 120_000 }));
-    } catch (err) {
-      stdout = err.stdout ?? "";
-      console.error(`${c.name}: caliper ${err.killed ? "was killed after 120 s (hung)" : "exited with an error"}\n${err.stderr || err.message}`);
-    }
+    const out = await runCli(args);
+    const { stdout } = out;
+    if (out.code !== 0) console.error(`${c.name}: caliper ${out.killed ? "was killed at the limit (hung)" : "exited with an error"}\n${out.stderr}`);
     let html = "";
     try {
       html = readFileSync(report, "utf8");

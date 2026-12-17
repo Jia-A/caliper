@@ -5,9 +5,10 @@
 // Without caliper-timings the server side can't be seen: N/A, never a pass.
 
 import type { CheckStatus } from "./types.js";
-// The reason when a server record has no AI call (Pre-Flight and Ghost Tokens say the same). A
-// platform binding (e.g. Workers AI's env.AI) isn't a fetch() call, so autoMarks can't see it.
-const NO_AI_CALL = "no AI call in the server record (needs autoMarks: true, with the model's host as an AI host). If your AI call uses a platform binding instead of fetch, auto-marks can't see it yet.";
+// The reason when a server record has no AI call (Pre-Flight and Ghost Tokens say the same): a
+// fetch() to an AI host (autoMarks), a platform binding's run() (aiBindings), or the app's own label
+// (run.aiCall()) is one.
+const NO_AI_CALL = "no AI call in the server record (needs autoMarks: true with the model's host as an AI host, aiBindings for a platform binding such as Workers AI's env.AI, or run.aiCall()).";
 
 // PROVISIONAL, not yet calibrated on real apps: the AI call aborted within GHOST_STOP_GOOD_MS of
 // the client leaving is good; running to its natural end, or on for more than GHOST_STOP_POOR_MS,
@@ -51,6 +52,7 @@ export interface GhostCall {
 }
 
 export interface GhostServer {
+  runtime?: "workers"; // the record's runtime, only when caliper-timings detected it
   clientGone: number | null;
   goneVia: string | null;
   // Each disconnect signal's own time, when the record kept them (fetch adapter).
@@ -111,7 +113,7 @@ const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : u
 // The server record as Ghost Tokens reads it, or why it can't be used.
 export function parseGhostRecord(raw: unknown): GhostServer | string {
   if (typeof raw !== "object" || raw === null) return "the record isn't an object";
-  const r = raw as { clientGone?: unknown; goneVia?: unknown; goneSignals?: unknown; problems?: unknown; calls?: unknown };
+  const r = raw as { runtime?: unknown; clientGone?: unknown; goneVia?: unknown; goneSignals?: unknown; problems?: unknown; calls?: unknown };
   const calls = (Array.isArray(r.calls) ? r.calls : []).filter((c): c is Record<string, unknown> => typeof c === "object" && c !== null && c.ai === true);
   const picked = calls.find((c) => num(c.bytesAtGone) !== undefined) ?? calls[0] ?? null;
   let call: GhostCall | null = null;
@@ -125,6 +127,7 @@ export function parseGhostRecord(raw: unknown): GhostServer | string {
     }
   }
   return {
+    ...(r.runtime === "workers" && { runtime: "workers" as const }),
     clientGone: num(r.clientGone) ?? null,
     goneVia: typeof r.goneVia === "string" ? r.goneVia : null,
     ...(typeof r.goneSignals === "object" && r.goneSignals !== null && {
@@ -139,6 +142,9 @@ export function parseGhostRecord(raw: unknown): GhostServer | string {
   };
 }
 
+// The start of caliper-timings' problem line on Workers when no disconnect was seen and the app
+// didn't pass requestSignal: true.
+const WORKERS_UNCONFIRMED = "client disconnect not confirmed on Workers";
 const NO_TIMINGS = "server-side generation can't be seen without caliper-timings (--server-timings)";
 const round6 = (v: number) => Number(v.toPrecision(6));
 export const money = (currency: string, v: number) => `${currency}${v >= 1 ? v.toFixed(2) : String(Number(v.toPrecision(2)))}`;
@@ -250,8 +256,8 @@ function describePart(e: GhostExperiment, prices: Prices): GhostPart {
       }
       if (prices.in !== null && prices.out !== null && u?.inputTokens !== undefined && u.outputTokens !== undefined) {
         const whole = round6((u.inputTokens * prices.in + u.outputTokens * prices.out) / 1e6);
-        // A stopped call's usage is a running count (Gemini sends one with every event): what was
-        // counted before it stopped, not a whole answer.
+        // A stopped call's usage is what was counted before it stopped (Gemini's running count, or
+        // Workers AI's deltas summed with no final total), not a whole answer.
         const stoppedEarly = c.cancelled !== undefined || c.error !== undefined;
         lines.push({
           text: stoppedEarly
@@ -277,11 +283,11 @@ export function describeGhost(experiments: GhostExperiment[], prices: Prices, re
   const things: string[] = [];
   const fixes: string[] = [];
   const links = new Set<string>();
-  const add = (thing: string[], fix: string, link: string) => {
+  const add = (thing: string[], fix: string | null, link: string | null) => {
     if (things.includes(thing[0]!)) return;
     things.push(...thing);
-    fixes.push(fix);
-    links.add(link);
+    if (fix) fixes.push(fix);
+    if (link) links.add(link);
   };
   experiments.forEach((e, i) => {
     const part = parts[i]!;
@@ -293,9 +299,20 @@ export function describeGhost(experiments: GhostExperiment[], prices: Prices, re
     const s = e.server;
     if (s === null || typeof s === "string" || !s.call) return;
     if (s.clientGone === null && (e.kind === "leave" || (e.browser?.kind === "stop" && !notCancelled(e.browser)))) {
+      // No disconnect signal reached the server. Several things can cause that and the record can't
+      // tell them apart, so they're listed as things to check and no fix is named. The Workers
+      // compatibility date is listed only when the record shows Workers and says request.signal
+      // wasn't confirmed on (the app didn't pass requestSignal: true).
       const seen = e.kind === "stop" ? "The browser cancelled the request" : "The page was left";
-      add([`${seen}, but the server never saw the client leave: the platform may not pass the disconnect on (on Cloudflare Workers: a compatibility date of 2026-11-17 or later, or enable_request_signal).`],
-        "Fix: let the platform pass the disconnect on to your code (on Cloudflare Workers: a compatibility date of 2026-11-17 or later, or enable_request_signal).", READ_MORE.workers);
+      const compat = s.runtime === "workers" && s.problems.some((p) => p.startsWith(WORKERS_UNCONFIRMED));
+      add([
+        `${seen}, but the server got no signal that the user left.`,
+        "Is the answer collected on the server before it's sent? A runtime can cancel an answer streamed straight through when the user leaves; an answer collected first isn't cancelled that way.",
+        "Does the runtime fire request.signal for this kind of route?",
+        "Is the model call given an abort signal?",
+        "The record can't show which of these, if any, is why.",
+        ...(compat ? ["On Cloudflare Workers, request.signal needs a compatibility date of 2026-11-17 or later, or enable_request_signal; this app's server record says neither was confirmed."] : []),
+      ], null, compat ? READ_MORE.workers : null);
     }
     if (s.clientGone !== null && (part.score === "poor" || part.score === "needs work")) {
       add([
@@ -323,7 +340,7 @@ export function describeGhost(experiments: GhostExperiment[], prices: Prices, re
     : null;
   const footnotes = [
     `Scale (provisional, not yet calibrated on real apps): good = the AI call was aborted within ${GHOST_STOP_GOOD_MS} ms of the client leaving; poor = it ran to its natural end or kept going over ${GHOST_STOP_POOR_MS} ms; needs work = in between.`,
-    `Ghost tokens are an estimate: a provider's usage is sent at the end of a call, or as a running count with every event (Gemini), so the tokens after the client left are the call's usage split by the share of text (or of bytes) that arrived after it, or characters ÷ ${CHARS_PER_TOKEN} (provisional) without usage. Tokens the provider generated but never sent can't be seen.`,
+    `Ghost tokens are an estimate: a provider's usage arrives at the end of a call, as a running count with every event (Gemini), or as per-chunk deltas that are summed, with a final total (Workers AI), so the tokens after the client left are the call's usage split by the share of text (or of bytes) that arrived after it, or characters ÷ ${CHARS_PER_TOKEN} (provisional) without usage. Tokens the provider generated but never sent can't be seen.`,
     `"Stop" clicks the --stop button and "left the page (navigated away)" sends the tab to about:blank, each ${GHOST_LEAVE_AFTER_MS} ms after the first word.`,
     ...(whatIf ? ["What-if (estimate): per 1,000 answers, if 5%, 10% or 20% of them are abandoned at the same point as in this test."] : []),
   ];

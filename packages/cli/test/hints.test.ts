@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { browserBar, browserHints, coldGaps, coldOpposite, formatHints, serverBar, serverHints, STREAMS_MIN_MS, streamingVerdict, verdictLines, type Bar, type HintList } from "../src/hints.ts";
 import { adviceItems, formatAdvice, STREAMS_MIN_MS as ADVICE_STREAMS_MIN_MS } from "../src/advice.ts";
-import { renderReport, serverTop, type ReportInput } from "../src/report.ts";
+import { niceTicks, renderReport, serverTop, type ReportInput } from "../src/report.ts";
 import { describeShape } from "../src/shape.ts";
 import { formatServerBlock, parseServerRecord, serverBlock, type ServerRecord } from "../src/serverblock.ts";
 import type { Segment, SegmentKey } from "../src/types.ts";
@@ -759,4 +759,13 @@ test("spans are clipped at first bytes: work after them counts 0, so a share nev
   const body = bar.lanes.flat().find((p) => p.label.startsWith("call1Body"))!;
   assert.deepEqual([body.ms, body.over, body.label.endsWith("(up to first bytes)")], [2, false, true]);
   assert.ok(bar.lanes.flat().every((p) => p.start + p.ms <= bar.total), JSON.stringify(bar.lanes));
+});
+
+// The chart's axis: 0 → max in nice steps. A max of 0 or Infinity made the step 0 or Infinity: the
+// loop pushed until the array was too long, then threw RangeError (~0.8 s). Found reading code for
+// the 0.7.1 hang; the caller keeps max ≥ 1 and finite today, so it was never hit.
+test("axis ticks: nice steps up to max, and just 0 when max isn't a positive finite number", () => {
+  assert.deepEqual(niceTicks(1000), [0, 200, 400, 600, 800, 1000]);
+  assert.deepEqual(niceTicks(1), [0, 0.2, 0.4, 0.6000000000000001, 0.8, 1]);
+  for (const max of [0, -5, NaN, Infinity, -Infinity]) assert.deepEqual(niceTicks(max), [0], `max ${max}`);
 });

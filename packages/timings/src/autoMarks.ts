@@ -9,20 +9,26 @@
 // Caliper weren't installed. Never recorded: headers, bodies, cookies, query strings, fragments,
 // credentials in the URL.
 
-export type CallInfo = { method: string; host: string; path: string; ai: boolean };
+export type CallInfo =
+  | { kind?: undefined; method: string; host: string; path: string; ai: boolean }
+  | { kind: "binding"; binding: string; model: string }
+  | { kind: "manual"; name: string };
 
 // How the body was handled: tracked (wrapped, chunks counted), empty (no body: done at headers),
 // untracked (left alone: not an AI call, or it couldn't be wrapped).
 export type BodyHandling = "tracked" | "empty" | "untracked";
 
-import { eventReader, type StreamFormat } from "./events.ts";
+import { eventReader, readResult, type StreamFormat } from "./events.ts";
 
 export interface CallHandle {
   format(format: StreamFormat): void;
   text(chars: number): void;
-  usage(inputTokens: number | undefined, outputTokens: number | undefined): void;
+  usage(inputTokens: number | undefined, outputTokens: number | undefined, add?: boolean): void;
   eventTooBig(): void;
   headers(status: number, body: BodyHandling): void;
+  // A binding's or aiCall's result arrived: a stream or body to follow ("tracked"), or a whole answer.
+  resolved(body: BodyHandling | "whole"): void;
+  firstChunk(): void;
   bytes(n: number): void;
   end(): void;
   cancelled(): void;
@@ -32,6 +38,8 @@ export interface CallHandle {
 // The run's side: what the wrapper reports a call to. Implemented in run.ts.
 export interface CallSink {
   readonly aiHosts: readonly string[];
+  readonly fetches: boolean; // this run times fetch() (autoMarks on)
+  readonly bindings: readonly string[]; // the aiBindings this run times
   begin(info: CallInfo): CallHandle | null;
   problem(text: string): void;
 }
@@ -62,11 +70,17 @@ export function rawFetch(): typeof fetch {
   return installed?.original ?? globalThis.fetch;
 }
 
+// The one AsyncLocalStorage instance fetch and binding wrappers read the run from.
+export function useAls(Als: AsyncLocalStorageClass): AsyncLocalStorageLike {
+  als ??= new Als();
+  return als;
+}
+
 // Patches fetch once; later calls reuse it. The AsyncLocalStorage instance, or null when there's no
 // global fetch to patch. May throw (a runtime that refuses the assignment): the caller catches.
 export function installAutoMarks(Als: AsyncLocalStorageClass): AsyncLocalStorageLike | null {
   if (typeof globalThis.fetch !== "function") return null;
-  als ??= new Als();
+  useAls(Als);
   if (installed === null) {
     const original = globalThis.fetch;
     const state = { on: true };
@@ -161,7 +175,7 @@ const signalFired = (signal: AbortSignal | null) => {
 // passes the call through.
 function begin([input, init]: Parameters<typeof fetch>): [CallHandle | null, boolean, AbortSignal | null] {
   const sink = als?.getStore();
-  if (!sink) return [null, false, null];
+  if (!sink || !sink.fetches) return [null, false, null];
   let url: URL;
   let method: unknown;
   let signal: AbortSignal | null;
@@ -222,7 +236,7 @@ function findGetter(obj: object | null, name: string): ((this: Response) => unkn
 // reads. clone() and bodyUsed are the object's own (native) ones: the source stream is only touched
 // when the app reads, so they answer exactly as untracked. "untracked" (and the object left as it
 // was) when any of it can't be applied.
-function trackBody(res: Response, call: CallHandle, aborted: (err: unknown) => boolean): BodyHandling {
+export function trackBody(res: Response, call: CallHandle, aborted: (err: unknown) => boolean): BodyHandling {
   const proto = Object.getPrototypeOf(res) as Record<string, unknown> | null;
   const bodyOf = findGetter(proto, "body");
   if (!bodyOf || !Object.isExtensible(res)) return "untracked";
@@ -244,7 +258,7 @@ function trackBody(res: Response, call: CallHandle, aborted: (err: unknown) => b
     if (src !== source) {
       source = src;
       try {
-        wrapped = passThrough(src, call, aborted, contentType);
+        wrapped = passThrough(src, call, aborted, { events: /^\s*text\/event-stream/i.test(contentType), bytes: true });
       } catch {
         wrapped = src; // can't wrap here: the app reads the real stream, uncounted
       }
@@ -290,19 +304,21 @@ function trackBody(res: Response, call: CallHandle, aborted: (err: unknown) => b
 }
 
 // Passes the source's chunks through as the reader asks for them: highWaterMark 0, so nothing is
-// read ahead, and each chunk reaches the app as it arrives, same bytes and same boundaries. A byte
-// stream, like fetch's own, so BYOB readers still work. Errors are the source's own errors.
-// An event stream's chunks also go through eventReader (numbers only), just before they're passed
-// on: enqueue hands the chunk's buffer to the app, so it can't be read after. Anything else is
-// format "unknown", bytes only.
-function passThrough(src: ReadableStream<Uint8Array>, call: CallHandle, aborted: (err: unknown) => boolean, contentType: string): ReadableStream<Uint8Array> {
-  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+// read ahead, and each chunk reaches the reader as it arrives, same chunks and same boundaries.
+// bytes: a byte stream, like fetch's own, so BYOB readers still work; otherwise a plain stream that
+// passes any chunk as it is. Errors are the source's own errors; a cancel goes straight on to the
+// source, with its reason. With events, each chunk also goes through eventReader (numbers only),
+// just before it's passed on (enqueue hands a byte chunk's buffer to the reader, so it can't be read
+// after). Otherwise format "unknown", bytes only. bytes counts ArrayBuffer views' bytes, and a
+// string's UTF-8 bytes.
+function passThrough(src: ReadableStream, call: CallHandle, aborted: (err: unknown) => boolean, opts: { events: boolean; bytes: boolean }): ReadableStream {
+  let reader: ReadableStreamDefaultReader<unknown> | null = null;
   let events: ReturnType<typeof eventReader> | null = null;
-  if (/^\s*text\/event-stream/i.test(contentType)) {
+  if (opts.events) {
     events = eventReader({
       format: (f) => call.format(f),
       text: (n) => call.text(n),
-      usage: (i, o) => call.usage(i, o),
+      usage: (i, o, add) => call.usage(i, o, add),
       tooBig: () => call.eventTooBig(),
     });
   } else {
@@ -316,42 +332,278 @@ function passThrough(src: ReadableStream<Uint8Array>, call: CallHandle, aborted:
     }
   };
   let over = false;
+  let seen = false;
   const last = (f: () => void) => {
     if (over) return;
     over = true;
     safely(f);
   };
-  return new ReadableStream(
-    {
-      type: "bytes",
-      async pull(controller: ReadableByteStreamController) {
-        reader ??= src.getReader();
-        let next: Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]>>;
-        try {
-          next = await reader.read();
-        } catch (err) {
-          last(() => call.failed("body", aborted(err)));
-          throw err;
-        }
-        if (next.done) {
-          parse(() => events?.end());
-          last(() => call.end());
-          controller.close();
-          controller.byobRequest?.respond(0);
-          return;
-        }
-        if (next.value.byteLength === 0) return; // a byte stream carries no empty chunks (nor does fetch's)
-        const n = next.value.byteLength;
-        const chunk = next.value;
-        parse(() => events?.push(chunk));
-        safely(() => call.bytes(n));
-        controller.enqueue(next.value);
-      },
-      cancel(reason: unknown) {
-        last(() => call.cancelled());
-        return (reader ?? src).cancel(reason);
-      },
+  const source = {
+    async pull(controller: ReadableByteStreamController | ReadableStreamDefaultController) {
+      reader ??= src.getReader();
+      let next: { done: true; value?: unknown } | { done: false; value: unknown };
+      try {
+        next = await reader.read();
+      } catch (err) {
+        last(() => call.failed("body", aborted(err)));
+        throw err;
+      }
+      if (next.done) {
+        parse(() => events?.end());
+        last(() => call.end());
+        controller.close();
+        if (opts.bytes) (controller as ReadableByteStreamController).byobRequest?.respond(0);
+        return;
+      }
+      const value = next.value;
+      const view = ArrayBuffer.isView(value) ? value : null;
+      if (opts.bytes && view?.byteLength === 0) return; // a byte stream carries no empty chunks (nor does fetch's)
+      const asBytes = value instanceof Uint8Array ? value : typeof value === "string" ? utf8.encode(value) : null;
+      const n = view ? view.byteLength : asBytes ? asBytes.byteLength : 0;
+      if (asBytes) parse(() => events?.push(asBytes));
+      safely(() => call.bytes(n));
+      if (!seen && (n > 0 || (value !== undefined && value !== null && !view && typeof value !== "string"))) {
+        seen = true;
+        safely(() => call.firstChunk());
+      }
+      controller.enqueue(value as never);
     },
-    { highWaterMark: 0 },
-  );
+    cancel(reason: unknown) {
+      last(() => call.cancelled());
+      return (reader ?? src).cancel(reason);
+    },
+  };
+  return opts.bytes
+    ? new ReadableStream({ type: "bytes", ...source } as never, { highWaterMark: 0 })
+    : new ReadableStream(source as never, { highWaterMark: 0 });
 }
+
+const utf8 = new TextEncoder();
+
+// Whether a stream is a byte stream: a BYOB reader is taken and released at once (nothing is read).
+function isByteStream(src: ReadableStream): boolean {
+  try {
+    src.getReader({ mode: "byob" }).releaseLock();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// A binding's or aiCall's result, tracked: a Response (the same object, its body tracked as an AI
+// fetch's is); a ReadableStream (an equivalent pass-through stream, not the same object: a runtime
+// reads the stream it's handed internally, so the same object couldn't be observed); an async
+// iterable (the same object, its iteration timed); anything else, a whole answer (the same
+// object; its token numbers read when it's a known shape). Never throws: when the result can't be
+// tracked, it's returned as it was.
+export function trackResult(value: unknown, call: CallHandle, aborted: (err: unknown) => boolean): unknown {
+  try {
+    if (typeof Response === "function" && value instanceof Response) {
+      call.resolved(trackBody(value, call, aborted));
+      return value;
+    }
+    if (typeof ReadableStream === "function" && value instanceof ReadableStream) {
+      if (value.locked) {
+        call.resolved("untracked");
+        return value;
+      }
+      const wrapped = passThrough(value, call, aborted, { events: true, bytes: isByteStream(value) });
+      call.resolved("tracked");
+      return wrapped;
+    }
+    if (typeof value === "object" && value !== null && typeof (value as AsyncIterable<unknown>)[Symbol.asyncIterator] === "function") {
+      call.resolved(trackIterable(value as AsyncIterable<unknown>, call, aborted) ? "tracked" : "untracked");
+      return value;
+    }
+    readResult(value, {
+      format: (f) => call.format(f),
+      text: (n) => call.text(n),
+      usage: (i, o, add) => call.usage(i, o, add),
+      tooBig: () => {},
+    });
+    call.resolved("whole");
+  } catch {
+    // Recording failed: the result is still the app's, as it was.
+  }
+  return value;
+}
+
+// Times the object's first iteration (for await) on the same object: its own Symbol.asyncIterator
+// hands out an iterator whose next() reads the original one only when called. Chunks aren't read
+// for numbers (they're the SDK's objects): bytes count byte and string chunks only.
+function trackIterable(obj: AsyncIterable<unknown>, call: CallHandle, aborted: (err: unknown) => boolean): boolean {
+  const native = obj[Symbol.asyncIterator];
+  if (!Object.isExtensible(obj)) return false;
+  let used = false;
+  safely(() => call.format("unknown"));
+  Object.defineProperty(obj, Symbol.asyncIterator, {
+    value: function (this: unknown, ...args: unknown[]) {
+      const it = Reflect.apply(native, this, args) as AsyncIterator<unknown>;
+      if (this !== obj || used) return it;
+      used = true;
+      let over = false;
+      let seen = false;
+      const last = (f: () => void) => {
+        if (!over) {
+          over = true;
+          safely(f);
+        }
+      };
+      const wrapped: AsyncIterator<unknown> & AsyncIterable<unknown> = {
+        async next(...a: [] | [unknown]) {
+          let r: IteratorResult<unknown>;
+          try {
+            r = await it.next(...a);
+          } catch (err) {
+            last(() => call.failed("body", aborted(err)));
+            throw err;
+          }
+          if (r.done) last(() => call.end());
+          else {
+            const v = r.value;
+            const n = ArrayBuffer.isView(v) ? v.byteLength : typeof v === "string" ? utf8.encode(v).byteLength : 0;
+            safely(() => call.bytes(n));
+            if (!seen && v !== undefined && v !== null && v !== "" && !(ArrayBuffer.isView(v) && v.byteLength === 0)) {
+              seen = true;
+              safely(() => call.firstChunk());
+            }
+          }
+          return r;
+        },
+        [Symbol.asyncIterator]() {
+          return this;
+        },
+      };
+      if (typeof it.return === "function") {
+        wrapped.return = async (v?: unknown) => {
+          last(() => call.cancelled());
+          return it.return!(v);
+        };
+      }
+      if (typeof it.throw === "function") {
+        wrapped.throw = async (e?: unknown) => {
+          last(() => call.failed("body", aborted(e)));
+          return it.throw!(e);
+        };
+      }
+      return wrapped;
+    },
+    configurable: true,
+    writable: true,
+    enumerable: false,
+  });
+  return true;
+}
+
+// aiBindings: a platform binding's run(model, inputs, options?) (Workers AI's env.AI), patched once
+// per binding object, on the object itself, and marked with WRAPPED so it's never wrapped twice. A
+// call records only inside run.track() of a run that named this binding; any other call goes
+// straight to the original run(), with nothing else done. Only the bindings named are touched; one
+// that can't be patched is left as it was.
+const WRAPPED = Symbol("caliper-timings aiBinding");
+const NAME = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/;
+const MODEL = /^[@A-Za-z0-9._:/+-]{1,128}$/;
+const patchedBindings: { binding: Record<PropertyKey, unknown>; hadOwn: PropertyDescriptor | undefined }[] = [];
+
+export const isValidBindingName = (name: unknown): name is string => typeof name === "string" && NAME.test(name);
+
+// Each binding named, patched unless it already is. The names now wrapped, and the problems found,
+// in words (never thrown).
+export function installAiBindings(env: unknown, names: readonly unknown[]): { wrapped: string[]; problems: string[] } {
+  const problems: string[] = [];
+  const wrapped: string[] = [];
+  for (const name of names) {
+    if (!isValidBindingName(name)) {
+      problems.push("aiBindings: a name isn't an identifier (letters, digits, _ or $); not recorded");
+      continue;
+    }
+    let binding: Record<PropertyKey, unknown>;
+    let original: unknown;
+    try {
+      binding = (env as Record<string, Record<PropertyKey, unknown>> | null | undefined)?.[name]!;
+      original = typeof binding === "object" && binding !== null ? binding.run : undefined;
+      if (typeof original !== "function") {
+        problems.push(`aiBindings: env has no ${name} with a run() method; not recorded`);
+        continue;
+      }
+      if (Object.hasOwn(binding, WRAPPED)) {
+        wrapped.push(name);
+        continue;
+      }
+    } catch {
+      problems.push(`aiBindings: env.${name} couldn't be read; not recorded`);
+      continue;
+    }
+    const hadOwn = Object.getOwnPropertyDescriptor(binding, "run");
+    try {
+      Object.defineProperty(binding, WRAPPED, { value: name, configurable: true });
+      Object.defineProperty(binding, "run", { value: wrapRun(original as (...a: unknown[]) => unknown, name), configurable: true, writable: true, enumerable: false });
+      patchedBindings.push({ binding, hadOwn });
+      wrapped.push(name);
+    } catch {
+      safely(() => {
+        delete binding[WRAPPED];
+        if (hadOwn) Object.defineProperty(binding, "run", hadOwn);
+      });
+      problems.push(`aiBindings: ${name} couldn't be wrapped; its calls aren't recorded`);
+    }
+  }
+  return { wrapped, problems };
+}
+
+// Puts every patched binding's run() back as it was. true when any was patched.
+export function uninstallAiBindings(): boolean {
+  const any = patchedBindings.length > 0;
+  for (const { binding, hadOwn } of patchedBindings.splice(0)) {
+    safely(() => {
+      delete binding.run;
+      if (hadOwn) Object.defineProperty(binding, "run", hadOwn);
+      delete binding[WRAPPED];
+    });
+  }
+  return any;
+}
+
+// The model id when it looks like one (a secret-looking piece :redacted, as in paths); "?" otherwise.
+function modelId(model: unknown, sink: CallSink): string {
+  if (typeof model === "string" && MODEL.test(model)) return redactPath(model);
+  sink.problem("aiBindings: a model id isn't a plain name (letters, digits, @ . _ : / + -); recorded as \"?\"");
+  return "?";
+}
+
+function wrapRun(original: (...a: unknown[]) => unknown, name: string) {
+  return function run(this: unknown, ...args: unknown[]): unknown {
+    let call: CallHandle | null = null;
+    let signal: AbortSignal | null = null;
+    try {
+      const sink = als?.getStore();
+      if (sink && sink.bindings.includes(name)) {
+        call = sink.begin({ kind: "binding", binding: name, model: modelId(args[0], sink) });
+        const s = (args[2] as { signal?: unknown } | null | undefined)?.signal;
+        signal = typeof AbortSignal === "function" && s instanceof AbortSignal ? s : null;
+      }
+    } catch {
+      call = null;
+    }
+    if (call === null) return Reflect.apply(original, this, args);
+    const c = call;
+    const aborted = (err: unknown) => isAbort(err) || signalFired(signal);
+    let pending: unknown;
+    try {
+      pending = Reflect.apply(original, this, args);
+    } catch (err) {
+      safely(() => c.failed("request", aborted(err)));
+      throw err;
+    }
+    if (typeof (pending as PromiseLike<unknown> | null)?.then !== "function") return trackResult(pending, c, aborted);
+    return (pending as PromiseLike<unknown>).then(
+      (value) => trackResult(value, c, aborted),
+      (err: unknown) => {
+        safely(() => c.failed("request", aborted(err)));
+        throw err;
+      },
+    );
+  };
+}
+
+export { isAbort };

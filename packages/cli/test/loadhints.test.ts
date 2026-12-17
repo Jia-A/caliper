@@ -136,3 +136,21 @@ test("trigger count: every click that sends counts, --stop as 1 and --double as 
     "This audit triggers the AI feature up to 2 times (1 timed + 1 canary).");
   assert.equal(triggerLine({ runs: 1, marked: 0, stop: false, double: false, canary: false }), null, "no line when it's just the timed runs");
 });
+
+test("trigger count: --ghost-tokens' walk-away run counts (with or without --stop), and --file says how many uploads", async () => {
+  const { triggerLine } = await import("../src/loadhints.ts");
+  const base = { runs: 2, marked: 0, stop: false, double: false, canary: false, walkAway: false, uploads: false };
+  const line = (o: Partial<typeof base>) => triggerLine({ ...base, ...o });
+  // --ghost-tokens alone: the walk-away run is the only extra one.
+  assert.equal(line({ walkAway: true }), "This audit triggers the AI feature up to 3 times (2 timed + 1 walk-away).");
+  // --stop --ghost-tokens: the Stop run is shared with the stop check, so it's counted once.
+  assert.equal(line({ stop: true, walkAway: true }), "This audit triggers the AI feature up to 4 times (2 timed + 1 Stop check + 1 walk-away).");
+  // Every flag: 2 timed + 1 marked + 1 Stop + 2 double-send (two clicks) + 1 canary + 1 walk-away.
+  assert.equal(line({ marked: 1, stop: true, double: true, canary: true, walkAway: true }),
+    "This audit triggers the AI feature up to 8 times (2 timed + 1 marked + 1 Stop check + 2 double-send + 1 canary + 1 walk-away).");
+  // --file: one upload per page load. The double-send run clicks twice but loads (and uploads) once.
+  assert.equal(line({ uploads: true }), "This audit triggers the AI feature up to 2 times (2 timed), and uploads --file 2 times (once per page load).");
+  assert.equal(line({ marked: 1, stop: true, double: true, walkAway: true, uploads: true }),
+    "This audit triggers the AI feature up to 7 times (2 timed + 1 marked + 1 Stop check + 2 double-send + 1 walk-away), and uploads --file 6 times (once per page load).");
+  assert.equal(line({ runs: 1, uploads: true }), "This audit triggers the AI feature up to 1 time (1 timed), and uploads --file 1 time (once per page load).");
+});

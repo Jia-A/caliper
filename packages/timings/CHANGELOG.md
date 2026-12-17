@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`aiBindings`: Workers AI's `env.AI.run()` timed like an AI `fetch()`.** `start(request, { ..., env, aiBindings: ["AI"], asyncLocalStorage })` (fetch/Workers adapter). Each named binding's `run()` is patched once, on the binding object itself (on Workers `env` is one object shared by every request, measured on `wrangler dev`), marked so it's never wrapped twice; a new binding object is wrapped too. A call records only inside `run.track()` of a marked run that named that binding; every other call goes straight to the original `run()` and gets its very result. A binding that can't be patched is left as it was, with a `problems` line. Works without `autoMarks` (`fetch` isn't patched then). Each call is a `calls` entry with `kind: "binding"`, `binding`, `model`, `ai: true`, `start`, `resolved`, `firstBytes`, `end` / `cancelled` / `error`, `bytes`, `bytesAtGone` and the rest, as for an AI `fetch()`. SPEC v1: optional fields (see "Binding calls and the app's own AI call").
+  - A streamed answer (`stream: true` in the inputs) comes back as **an equivalent stream, not the same object**: a runtime reads a stream handed to `new Response()` internally, so the same object can't be observed (measured). Same chunks, boundaries and errors; a byte stream stays a byte stream; nothing is read before the app reads (tested: one pull per read); a cancel reaches the original at once, with its reason (tested, also with the runtime cancelling a `watchFirstChunk` reply). A whole answer comes back as the very same object.
+  - Tested with `npm test` (`test/bindings.test.ts`: a stand-in binding shaped like the real one, including a marked and an unmarked request at the same time, and `start()` twice).
+  - Run once against the real Workers AI binding (`wrangler dev` 4.172.1, local, remote binding, `@cf/ibm-granite/granite-4.0-h-micro`), with caliper-ai: a stream returned straight (Pre-Flight found the call; Ghost Tokens: on Stop and on leaving, the runtime's cancel reached the binding's stream 0 ms after the client left, 0 bytes after), a stream read to its end on the server first (`request.signal` didn't fire when the page was left while the route was still reading, 1 run: no `clientGone`), and a whole answer.
+- **`run.aiCall(name, fn)`: label the AI call yourself** (all adapters; no autoMarks or AsyncLocalStorage needed). Records a `calls` entry with `kind: "manual"`, `name`, `ai: true`. When `fn` returns a `Response` (same object, body tracked as an AI fetch's), a `ReadableStream` (an equivalent stream, as above) or an async iterable (same object, its iteration timed), the first chunk and the end are timed, read only as the app reads. Errors pass through unchanged. Tested with `npm test` (`test/aicall.test.ts`).
+- **Token numbers from Workers AI** (`format: "workers-ai"`), streamed or whole. Measured on `@cf/ibm-granite/granite-4.0-h-micro`: each streamed chunk's `usage` is that chunk's own share, so they're added up, and the final `{ response: "", usage }` event's totals replace the sum; a call stopped early shows the tokens up to where it stopped. Tested with `npm test` (`test/workersai.test.ts`, redacted real event lines).
+
+### Changed
+
+- **Known limits:** "manual marks can't flag the AI call" no longer holds: `run.aiCall()` does. Platform bindings other than AI bindings' `run()` (service bindings, D1, KV) still aren't recorded.
+
 ## 0.7.0 — 2026-12-10
 
 ### Added

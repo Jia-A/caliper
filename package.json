@@ -4,6 +4,8 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "test:all": "node scripts/test-all.mjs",
+    "test:runner": "node scripts/test-all.test.mjs",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "repository": {

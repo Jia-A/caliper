@@ -6,12 +6,10 @@
 // 2 elements or is passed together with --measure.
 // Run with `npm run test:selector` (builds first).
 
-import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { startFixtureServer } from "./fixtures/server.mjs";
+import { runCli } from "./runcli.mjs";
 
-const execFileAsync = promisify(execFile);
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const auth = fileURLToPath(new URL("./fixtures/empty-auth.json", import.meta.url));
 const FETCH_DELAY_MS = 800; // icon-page.html fetches the reply this long after the click
@@ -25,12 +23,8 @@ const msOf = (block, label) => {
 
 // Runs the CLI; never throws. Returns { code, stdout, stderr }.
 async function caliper(args) {
-  try {
-    const { stdout, stderr } = await execFileAsync(process.execPath, [cli, "audit", ...args, "--auth", auth, ...(args.includes("--report") ? [] : ["--no-report"])], { timeout: 120_000 });
-    return { code: 0, stdout, stderr };
-  } catch (err) {
-    return { code: err.code ?? 1, stdout: err.stdout ?? "", stderr: err.stderr ?? err.message };
-  }
+  const { code, stdout, stderr } = await runCli([cli, "audit", ...args, "--auth", auth, ...(args.includes("--report") ? [] : ["--no-report"])]);
+  return { code, stdout, stderr };
 }
 
 const server = await startFixtureServer();

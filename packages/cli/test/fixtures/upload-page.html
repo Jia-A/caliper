@@ -1,0 +1,95 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Upload then analyse</title></head>
+<body>
+  <!-- An upload-then-analyse page: pick a file, the page reads it and shows a preview (after
+       ?prepare=<ms>, default 400), then "Analyse" posts the file's size and streams a mock answer.
+       ?inputs=0|1|2 sets how many file inputs there are (default 1; the input is hidden behind a
+       label, like most styled upload buttons). With 2, the second is #other-file. Stop aborts the
+       answer's request. Clicking Analyse again aborts the first answer and starts a new one.
+       ?accept=<list> sets the input's accept and the page rejects any file that doesn't match it, as
+       many pages do ("Unsupported file", Analyse stays disabled). ?multiple=1 takes several files;
+       the answer starts with how many files and bytes the page sent. -->
+  <main>
+    <label id="pick" for="file">Choose file</label>
+    <div id="slots"></div>
+    <p id="preview">No file yet</p>
+    <button id="analyse" disabled>Analyse</button>
+    <button id="stop">Stop</button>
+    <div id="out"></div>
+  </main>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const inputs = Number(params.get("inputs") ?? "1");
+    const prepareMs = Number(params.get("prepare") ?? "400");
+    const accept = params.get("accept");
+    // The rule the browser's picker uses: a MIME type (image/* as a wildcard) or a .extension.
+    const accepted = (file) => !accept || accept.split(",").map((a) => a.trim().toLowerCase()).some((a) =>
+      a.startsWith(".") ? file.name.toLowerCase().endsWith(a) : a.endsWith("/*") ? file.type.startsWith(a.slice(0, -1)) : file.type === a);
+    const slots = document.getElementById("slots");
+    for (let i = 0; i < inputs; i++) {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.id = i === 0 ? "file" : "other-file";
+      input.style.display = "none";
+      if (accept) input.accept = accept;
+      if (params.get("multiple") === "1") input.multiple = true;
+      slots.append(input);
+    }
+    let picked = null;
+    for (const input of slots.querySelectorAll("input")) {
+      input.addEventListener("change", async () => {
+        const files = [...input.files];
+        if (!files.length) return;
+        const bad = files.find((f) => !accepted(f));
+        if (bad) {
+          document.getElementById("preview").textContent = `Unsupported file: ${bad.name}`;
+          document.getElementById("analyse").disabled = true;
+          return;
+        }
+        let bytes = 0;
+        for (const f of files) bytes += (await f.arrayBuffer()).byteLength;
+        setTimeout(() => {
+          picked = { files: files.length, bytes };
+          document.getElementById("preview").textContent = `Ready: ${files.map((f) => f.name).join(", ")} (${bytes} bytes)`;
+          document.getElementById("analyse").disabled = false;
+        }, prepareMs);
+      });
+    }
+    let controller = null;
+    document.getElementById("stop").addEventListener("click", () => controller?.abort());
+    document.getElementById("analyse").addEventListener("click", async () => {
+      controller?.abort();
+      const mine = (controller = new AbortController());
+      const out = document.getElementById("out");
+      out.textContent = "";
+      let res;
+      try {
+        res = await fetch("/upload/analyse", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(picked ?? { files: 0, bytes: 0 }), signal: mine.signal });
+      } catch {
+        return;
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      for (;;) {
+        let chunk;
+        try {
+          chunk = await reader.read();
+        } catch {
+          return;
+        }
+        const { done, value } = chunk;
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let i;
+        while ((i = buf.indexOf("\n\n")) >= 0) {
+          const line = buf.slice(0, i).replace(/^data: /, "");
+          buf = buf.slice(i + 2);
+          if (line !== "[DONE]" && mine === controller) out.textContent += JSON.parse(line).text;
+        }
+      }
+    });
+  </script>
+</body>
+</html>

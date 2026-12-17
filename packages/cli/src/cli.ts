@@ -1,6 +1,8 @@
 #!/usr/bin/env node
+import { isBrowserLeftOpen } from "./watchdog.js";
 import { parseArgs, type ParseArgsConfig } from "node:util";
-import { statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+import { resolve } from "node:path";
 import { SHAPE_VALUES, type ShapeOverride } from "./shape.js";
 import { CliError, messageOf } from "./errors.js";
 import type { Measure } from "./types.js";
@@ -8,6 +10,9 @@ import type { Measure } from "./types.js";
 const DEFAULT_REPORT = "caliper-report.html";
 
 const USAGE = `Usage:
+  caliper --version (or -v)
+      Print the installed version.
+
   caliper login <url> [--auth auth.json]
       Open a browser, log in by hand, save the session.
 
@@ -18,6 +23,7 @@ const USAGE = `Usage:
       [--request <"METHOD /path" | regex>] [--report <path> | --no-report] [--settle-ms 2000] [--stop <text>] [--double]
       [--canary] [--canary-input <selector>] [--csp] [--server-timings <origin> [--server-runs 3]]
       [--repo <path>] [--shape stream|all-at-once] [--ghost-tokens [--price-in <n>] [--price-out <n>] [--currency <symbol>]]
+      [--file <path>]... [--file-input <selector>]
       Measure time from clicking the --measure button to first painted output,
       and break it down using the AI request (auto-detected, or --request: "POST
       /generate" for that method and exact path, or a regex on the URL; a run where
@@ -102,6 +108,32 @@ const USAGE = `Usage:
       chat-style runs (--input/--prompt) only. It isn't tested with --stop, --double or
       --canary yet. Not together with --measure.
 
+  --file <path> (repeatable) uploads a file before the click, for upload-then-analyse
+      features. Each run (and each extra run: --stop, --double, --ghost-tokens)
+      loads the page, sets the files on the page's file input (hidden inputs too),
+      waits until the page settles, then clicks the --step buttons and --measure as
+      usual. The input is the page's only <input type="file">; with several, Caliper
+      stops and lists them: name one with --file-input <selector> (it must match
+      exactly one file input). With none, it stops and says which uploads aren't
+      supported. Settled is the rule a run's end uses, on the
+      whole page: every request the page sent since the files were set has ended, and
+      the page has been unchanged for --settle-ms. "upload took" is from setting the
+      files to the page's last change or request end (measured), shown on its own
+      line per run with cold · median · worst; it is never part of the AI timing.
+      Work that changes nothing on the page for longer than --settle-ms isn't
+      waited for (raise --settle-ms): the upload time then ends early, and the
+      click's wait for a disabled --measure button is in neither number.
+      Several --file paths need an input with the multiple attribute. A file that
+      doesn't match the input's accept is named as soon as it's set; if --measure then
+      stays disabled for --timeout, Caliper stops and says the page may have rejected
+      the file. On a page that
+      isn't on a local address, Caliper notes that the file is sent to that server
+      on every run: on an app that isn't yours, keep to 3 runs. Tested in click runs
+      with --stop, --double and --ghost-tokens; not yet with --prompt, --canary or
+      --server-timings. Not supported: a file input that only appears after a
+      --step (files are set before the steps), in a frame, or an upload done by
+      drag-and-drop or the File System Access picker with no file input.
+
   --step-selector clicks the one element a CSS selector matches, as a step, for a
       button with no name (no text or aria-label); --step and --step-selector run
       in the order given. When a button name matches nothing, the error lists the
@@ -172,6 +204,8 @@ const COMMANDS = {
       "price-out": { type: "string" },
       currency: { type: "string" },
       repo: { type: "string" },
+      file: { type: "string", multiple: true, default: [] },
+      "file-input": { type: "string" },
     },
     optionalValues: { report: DEFAULT_REPORT },
     async run({ url, values, order }) {
@@ -191,6 +225,15 @@ const COMMANDS = {
         if (chatRun) {
           const clash = (["double", "canary", "canary-input"] as const).find((f) => values[f]);
           if (clash) throw new CliError(`audit: --${clash} can't be combined with --input yet.`);
+        }
+
+        if (values["file-input"] !== undefined && values.file.length === 0) throw new CliError("audit: --file-input needs --file.");
+        for (const path of values.file) {
+          let isFile = false;
+          try {
+            isFile = statSync(path).isFile();
+          } catch {}
+          if (!isFile) throw new CliError(`audit: --file "${path}": no such file.`);
         }
 
         const shape = values.shape;
@@ -254,6 +297,7 @@ const COMMANDS = {
           shape: shape as ShapeOverride | undefined,
           repo,
           retest,
+          ...(values.file.length > 0 && { files: { paths: values.file.map((p) => resolve(p)), ...(values["file-input"] !== undefined && { input: values["file-input"] }) } }),
           ...(ghostTokens && { ghost: { prices: { in: price(values["price-in"], "--price-in"), out: price(values["price-out"], "--price-out"), currency }, retest } }),
         });
       } catch (err) {
@@ -352,6 +396,12 @@ async function main(argv: string[]): Promise<void> {
     console.log(USAGE);
     return;
   }
+  if (name === "--version" || name === "-v") {
+    // package.json sits next to dist/ in the published package, so the version can't drift.
+    const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
+    console.log(version);
+    return;
+  }
 
   if (!Object.hasOwn(COMMANDS, name)) throw new CliError(`Unknown command "${name}".\n\n${USAGE}`);
   const key = name as keyof typeof COMMANDS;
@@ -369,4 +419,11 @@ try {
     console.error(err);
   }
   process.exitCode = 1;
+}
+// The watchdog stopped waiting for browser.close: the browser still holds the process open. Exit
+// once stdout and stderr are written (a write callback runs after its data is flushed).
+if (isBrowserLeftOpen()) {
+  await new Promise((done) => process.stdout.write("", done));
+  await new Promise((done) => process.stderr.write("", done));
+  process.exit();
 }

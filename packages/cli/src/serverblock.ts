@@ -147,6 +147,18 @@ export interface ServerCall {
   headers?: number;
   status?: number;
   errorAt?: number;
+  label?: string; // a binding's or aiCall's entry (no method, host or path): how it's shown
+}
+
+// How a call is shown: "POST api.openai.com/v1/chat", "env.AI.run(@cf/…)", "aiCall(\"name\")".
+export const showCall = (c: { method: string; host: string; path: string; label?: string }) => c.label ?? `${c.method} ${c.host}${c.path}`;
+
+// The label of a binding's (kind "binding": binding, model) or aiCall's (kind "manual": name) entry,
+// or null when it isn't one, or lacks its names.
+function otherCallLabel(r: Record<string, unknown>): string | null {
+  if (r.kind === "binding" && typeof r.binding === "string" && typeof r.model === "string") return `env.${r.binding}.run(${r.model})`;
+  if (r.kind === "manual" && typeof r.name === "string") return `aiCall(${JSON.stringify(r.name)})`;
+  return null;
 }
 
 // The record's calls that have the fields Caliper reads; any other entry is left out.
@@ -157,9 +169,13 @@ function parseCalls(calls: unknown): ServerCall[] {
     const r = c as Record<string, unknown> | null;
     if (typeof r !== "object" || r === null) return [];
     const { n, start } = { n: num(r.n), start: num(r.start) };
-    if (n === undefined || start === undefined || typeof r.method !== "string" || typeof r.host !== "string" || typeof r.path !== "string") return [];
+    if (n === undefined || start === undefined) return [];
+    const label = r.kind === undefined ? null : otherCallLabel(r);
+    if (r.kind !== undefined && label === null) return [];
+    if (label === null && (typeof r.method !== "string" || typeof r.host !== "string" || typeof r.path !== "string")) return [];
     return [{
-      n, method: r.method, host: r.host, path: r.path, ai: r.ai === true, start,
+      n, method: label === null ? (r.method as string) : "", host: label === null ? (r.host as string) : "", path: label === null ? (r.path as string) : "", ai: r.ai === true, start,
+      ...(label !== null && { label }),
       ...(num(r.headers) !== undefined && { headers: num(r.headers) }),
       ...(num(r.status) !== undefined && { status: num(r.status) }),
       ...(num(r.errorAt) !== undefined && { errorAt: num(r.errorAt) }),
@@ -242,7 +258,7 @@ function callLabel(name: string, visits: { record: ServerRecord }[]): string {
   const m = /^call(\d+)(Body)?$/.exec(name);
   if (!m) return name;
   const n = Number(m[1]);
-  const seen = [...new Set(visits.flatMap((v) => v.record.calls.filter((c) => c.n === n).map((c) => `${c.method} ${c.host}${c.path}`)))];
+  const seen = [...new Set(visits.flatMap((v) => v.record.calls.filter((c) => c.n === n).map((c) => showCall(c))))];
   if (seen.length === 0) return name;
   return `${name} ${seen.length === 1 ? seen[0] : "(varies by visit)"}${m[2] ? " body" : ""}`;
 }

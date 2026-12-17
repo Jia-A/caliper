@@ -140,12 +140,14 @@ export interface Summary {
   cold: number | null;
   coldUnidentified: boolean; // run 1 loaded, but its AI request wasn't identified
   coldRequestFailed: boolean; // run 1 loaded, but its AI request failed
+  coldStalled: boolean; // run 1 stopped by the watchdog before its numbers were complete
   median: number | null;
   worst: number;
   warm: number; // warm runs in the median
   warmFailed: number; // warm runs left out because the page failed to load
   warmUnidentified: number; // warm runs left out because their AI request wasn't identified
   warmRequestFailed: number; // warm runs left out because their AI request failed
+  warmStalled: number; // warm runs left out because the watchdog stopped them before their numbers were complete
 }
 
 /**
