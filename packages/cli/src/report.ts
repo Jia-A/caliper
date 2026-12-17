@@ -596,7 +596,8 @@ function tile(label: string, value: number | null): string {
   }</div></div>`;
 }
 
-function niceTicks(max: number): number[] {
+export function niceTicks(max: number): number[] {
+  if (!(max > 0) || !Number.isFinite(max)) return [0]; // a step of 0 or Infinity would never reach max
   const raw = max / 5;
   const pow = 10 ** Math.floor(Math.log10(raw));
   // 10 × pow always reaches raw, so find() never comes back empty.
