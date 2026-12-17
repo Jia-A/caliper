@@ -64,8 +64,11 @@ try {
 
   // No file input: a clear stop, asking for --file-input.
   const none = await audit([`${server.url}/upload?inputs=0`, "--file", png, "--measure", "^Analyse$", "--output", "#out", "--runs", "1"]);
-  check(none.code !== 0 && none.stderr.includes("--file: no <input type=\"file\"> on the page after it loaded. If the upload is elsewhere (a frame, or an input added by a click), name it with --file-input <selector>."),
-    `no input: stops and asks for --file-input (stderr: ${none.stderr.trim()})`);
+  // The help says an input in a frame or added by a click isn't supported: the error mustn't send
+  // the user to --file-input for those.
+  check(none.code !== 0 && none.stderr.includes("--file: no <input type=\"file\"> on the page after it loaded. Caliper sets --file on the page itself, before any --step: a file input inside a frame, one that only appears after a click, and an upload with no file input (drag-and-drop, the File System Access picker) aren't supported."),
+    `no input: stops and says which uploads aren't supported (stderr: ${none.stderr.trim()})`);
+  check(!none.stderr.includes("--file-input"), "no input: doesn't suggest --file-input");
   check(uploads(none.stdout).length === 0 && firstWords(none.stdout).length === 0, "no input: no number");
 
   // Several file inputs: Caliper won't pick one; it lists them.

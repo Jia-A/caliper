@@ -50,7 +50,10 @@ export async function setFiles(page: Page, files: FileOptions, settleMs: number,
     if (count !== 1) throw new CliError(`--file-input "${files.input}" matches ${count} elements; it must match exactly one <input type="file">.`);
     if (!info[0]!.file) throw new CliError(`--file-input "${files.input}" matches an element that isn't an <input type="file">.`);
   } else if (count === 0) {
-    throw new CliError(`--file: no <input type="file"> on the page after it loaded. If the upload is elsewhere (a frame, or an input added by a click), name it with --file-input <selector>.`);
+    // --file-input can't help here: it, too, only finds inputs on the page itself, before any --step.
+    throw new CliError(
+      `--file: no <input type="file"> on the page after it loaded. Caliper sets --file on the page itself, before any --step: a file input inside a frame, one that only appears after a click, and an upload with no file input (drag-and-drop, the File System Access picker) aren't supported.`
+    );
   } else if (count > 1) {
     throw new CliError(`--file: ${count} file inputs on the page, so Caliper won't pick one:\n${info.map((el) => `  ${describe(el)}`).join("\n")}\nName the one to use with --file-input <selector>.`);
   }

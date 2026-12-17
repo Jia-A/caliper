@@ -112,9 +112,10 @@ const USAGE = `Usage:
       features. Each run (and each extra run: --stop, --double, --ghost-tokens)
       loads the page, sets the files on the page's file input (hidden inputs too),
       waits until the page settles, then clicks the --step buttons and --measure as
-      usual. The input is the page's only <input type="file">; with none or several,
-      Caliper stops and lists them: name one with --file-input <selector> (it must
-      match exactly one file input). Settled is the rule a run's end uses, on the
+      usual. The input is the page's only <input type="file">; with several, Caliper
+      stops and lists them: name one with --file-input <selector> (it must match
+      exactly one file input). With none, it stops and says which uploads aren't
+      supported. Settled is the rule a run's end uses, on the
       whole page: every request the page sent since the files were set has ended, and
       the page has been unchanged for --settle-ms. "upload took" is from setting the
       files to the page's last change or request end (measured), shown on its own
