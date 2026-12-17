@@ -24,6 +24,8 @@
 
   Known limit: only a step that is waiting can be stopped. A busy loop in Caliper's own code would block the watchdog too.
 
+  Known limit: if the computer sleeps during an audit, that run can show as a timeout or a watchdog stop. Found when a laptop's idle sleep in the middle of the test suite made an audit take 8.5 minutes (macOS's power log showed the sleep). Measured on macOS: Node's clocks, which `--timeout`, the watchdog and page loads use, keep counting through a sleep, so they run out at wake. Chrome's clock, which a run's numbers come from, pauses. So a sleep while a run waits for the reply on the page's clock (chat mode's first change, the reply to its end) doesn't stop the run: it can finish with numbers that leave the sleep out. That's from the code and the clock measurement; no sleep was reproduced. Keep the machine awake during an audit (macOS: `caffeinate -i`).
+
 ### Changed
 
 - **The terminal and the HTML report say once that all runs share one browser profile**: anything the app saves (history, galleries, drafts) carries over from run 1 to later runs. Run 1 is a first visit; later runs include what earlier runs saved. This was already so (one browser context per audit, a new page per run); found on a real app whose gallery, saved in the browser, gave run 2 a second "Read stamp" button. No behaviour change. Tested with `npm run test:upload`.
