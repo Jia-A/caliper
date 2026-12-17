@@ -7,11 +7,13 @@
 // give the result by ~125 s, with no Chromium left. A safety release at 240 s kills the frozen
 // Chromium, so a harness that waits makes this test fail rather than hang.
 // Before that, quick checks: every test that runs an audit goes through runCli (a scan of
-// test/*.test.mjs). RUNCLI_QUICK=1 runs only the quick checks.
+// test/*.test.mjs), and a hung process is looked at before the kill (capture; a spinning node
+// process stands in for the CLI). RUNCLI_QUICK=1 runs only the quick checks.
 // Run with `npm run test:runcli` (builds first). Takes about two minutes.
 
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startFixtureServer } from "./fixtures/server.mjs";
@@ -46,6 +48,24 @@ check(moved.length === 0, `audits run through runCli (still on execFile: ${moved
 const gone = NOT_YET.filter((n) => !viaExecFile.includes(n));
 check(gone.length === 0, `the not-yet-moved list is current (already moved: ${gone.join(", ") || "none"})`);
 
+// A hung audit is looked at before it's killed (capture): the JS stack (inspector, Debugger.pause)
+// and a native sample (macOS `sample`), so a busy loop in Caliper's own code shows where it spins.
+// A process spinning in a named function stands in for the CLI.
+const capDir = mkdtempSync(join(tmpdir(), "caliper-runcli-"));
+const spin = await runCli(["-e", "function spinHere() { for (;;) {} } spinHere()"], { timeout: 3000, capture: join(capDir, "spin") });
+const capJs = existsSync(join(capDir, "spin.js-stack.txt")) ? readFileSync(join(capDir, "spin.js-stack.txt"), "utf8") : "";
+const capNative = existsSync(join(capDir, "spin.sample.txt")) ? readFileSync(join(capDir, "spin.sample.txt"), "utf8") : "";
+check(spin.killed, `capture: the spinning process was killed at the limit (killed: ${spin.killed})`);
+check(/^spinHere \(no url\):1:\d+$/m.test(capJs), `capture: the JS stack names the spinning function (got: ${capJs.split("\n").slice(0, 3).join(" | ") || "no file"})`);
+check(/com\.apple\.main-thread/.test(capNative), `capture: the native sample covers the main thread (${capNative ? `${capNative.split("\n").length} lines` : "no file"})`);
+check(spin.took < 3000 + 10_000, `capture: done and killed within 10 s of the limit (took ${spin.took} ms)`);
+check(!/Debugger listening|inspector/i.test(spin.stderr), "capture: the inspector's own lines aren't in the stderr the checks see");
+// It exits by itself while being looked at (test:marked run 4: the Mac woke from sleep and the audit
+// finished during the sample): the files written are still named.
+const exited = await runCli(["-e", "const end = Date.now() + 4000; while (Date.now() < end) {}"], { timeout: 3000, capture: join(capDir, "gone") });
+check(exited.captured?.length === 2 && exited.captured.every((f) => existsSync(f)),
+  `capture: a process that exits during the capture still names its files (captured: ${JSON.stringify(exited.captured)})`);
+rmSync(capDir, { recursive: true, force: true });
 if (process.env.RUNCLI_QUICK) process.exit(failed ? 1 : 0);
 
 const before = new Set(chromium());

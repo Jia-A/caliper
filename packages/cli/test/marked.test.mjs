@@ -104,13 +104,18 @@ function spanOf(record, name) {
 // CALIPER_MARKED_LOG=<file> (diagnosis, off by default): each audit runs with Playwright's own log
 // (DEBUG=pw:api,pw:browser), which is taken out of the stderr the checks see and written, with the
 // audit's time, exit and last lines, as one JSON line per audit to that file. The full Playwright
-// log for an audit over 30 s, the last 8 lines otherwise; the test token is redacted.
+// log for an audit over 30 s, the last 8 lines otherwise; the test token is redacted. An audit
+// killed at the limit is looked at first (test/runcli.mjs, capture): <log>.hang-<ms>.sample.txt
+// and <log>.hang-<ms>.js-stack.txt next to the log, named in its line as "captured".
 const MARKED_LOG = process.env.CALIPER_MARKED_LOG;
 async function caliper(url, args, env) {
   const all = [cli, "audit", url, "--measure", "^generate$", "--output", "#out", "--settle-ms", "500", "--timeout", "15000", "--auth", auth, ...args, ...(args.includes("--report") ? [] : ["--no-report"])];
   const started = Date.now();
   // Killed with everything it started at 120 s (test/runcli.mjs), so a hang ends there.
-  const out = await runCli(all, { env: { CALIPER_TOKEN: "", ...(MARKED_LOG && { DEBUG: "pw:api,pw:browser", DEBUG_COLORS: "0" }), ...env } });
+  const out = await runCli(all, {
+    env: { CALIPER_TOKEN: "", ...(MARKED_LOG && { DEBUG: "pw:api,pw:browser", DEBUG_COLORS: "0" }), ...env },
+    ...(MARKED_LOG && { capture: `${MARKED_LOG}.hang-${started}` }),
+  });
   if (MARKED_LOG) {
     const lines = out.stderr.split("\n");
     const pw = lines.filter((l) => / pw:(api|browser) /.test(l));
@@ -122,6 +127,7 @@ async function caliper(url, args, env) {
       code: out.code,
       killed: out.killed,
       signal: out.signal ?? null,
+      captured: out.captured,
       stdoutTail: out.stdout.trim().split("\n").slice(-3),
       watchdog: out.stdout.split("\n").filter((l) => l.includes("watchdog:")).concat(out.stderr.split("\n").filter((l) => l.includes("watchdog:"))),
       stderr: out.stderr.trim().slice(0, 400),
