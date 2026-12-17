@@ -56,6 +56,8 @@ Every audit that finishes writes `caliper-report.html` in the current directory.
 - [Reading the report](https://caliper-audit.vercel.app/docs/reading-the-report)
 - [Flags reference](https://caliper-audit.vercel.app/docs/cli/flags)
 - [Upgrading](https://caliper-audit.vercel.app/docs/cli/upgrading)
+- [Upload, then analyse (`--file`)](https://caliper-audit.vercel.app/docs/cli/upload): new in 0.7.1, upload a file before the click, timed apart from the AI timing
+- [`caliper --version`](https://caliper-audit.vercel.app/docs/cli/flags): new in 0.7.1, prints the installed version
 
 **Limits:** Chromium only · HTTP, not WebSockets · timings, not a diagnosis · Pre-Flight Time and Ghost Tokens need caliper-timings to see the AI call: a `fetch()` (autoMarks), Workers AI's `env.AI` (aiBindings, caliper-timings 0.7.1), or one the app labels with `run.aiCall()` · `--file` uploads through the page's own `<input type="file">` only, set before any `--step` (no drag-and-drop-only uploads, no frames) · all runs share one browser profile, so what the app saves (history, galleries, drafts) carries over: run 1 is a first visit · a step after a run that doesn't finish within 15 s (provisional) is stopped by a watchdog: that run is untimed if its numbers weren't complete yet, or the audit ends if the browser stops answering · if the computer sleeps during an audit, that run can show as a timeout or a watchdog stop; if it sleeps while a run waits for the reply, the run can also finish with numbers that leave the sleep out (they come from the browser's clock, which pauses during sleep). Keep the machine awake (macOS: `caffeinate -i`). [Known limits](https://caliper-audit.vercel.app/docs/cli/known-limits)
 

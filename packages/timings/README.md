@@ -51,6 +51,8 @@ Put the same value in both places: the server's environment, as `CALIPER_TOKEN`,
 - [Next.js App Router (and Vercel)](https://caliper-audit.vercel.app/docs/timings/nextjs)
 - [Cloudflare Workers](https://caliper-audit.vercel.app/docs/timings/cloudflare-workers)
 - [Privacy](https://caliper-audit.vercel.app/docs/timings/privacy)
+- [`aiBindings`](https://caliper-audit.vercel.app/docs/timings/ai-calls): new in 0.7.1, times Workers AI's `env.AI.run()` like an AI `fetch()`
+- [`run.aiCall(name, fn)`](https://caliper-audit.vercel.app/docs/timings/ai-calls): new in 0.7.1, label your own AI call
 
 **Limits:** autoMarks see `fetch()` only; `aiBindings` times only AI bindings' `run()` (not service bindings, D1/KV), and hands back a streamed answer as an equivalent stream, not the same object. Label any other AI call with `run.aiCall()`. See [Known limits](https://caliper-audit.vercel.app/docs/timings/known-limits).
 
