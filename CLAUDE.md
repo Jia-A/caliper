@@ -15,7 +15,8 @@ Caliper (npm `caliper-ai`) measures AI features in real browsers. CLI lives in `
 ## Tests
 - New behaviour starts with a fixture + a test that FAILS on the current code. Show it failing.
 - A test must be able to fail for the right reason — assert the specific message, not just "it errored".
-- Before any commit: typecheck + test:csp, test:sidecall, test:chat, test:nostore, test:canary, test:selector, test:marked, test:loadhints, test:serverblock, test:hints, test:auth, test:ambiguous, test:browser, test:prompt, test:firstword, test:failed, test:stall, test:compose, test:shape, test:ghost, test:preflight, test:upload, test:version, test:watchdog, test:runcli (packages/cli); typecheck + test (packages/timings).
+- Before any commit: typecheck + test:csp, test:sidecall, test:chat, test:nostore, test:canary, test:selector, test:marked, test:loadhints, test:serverblock, test:hints, test:auth, test:ambiguous, test:browser, test:prompt, test:firstword, test:failed, test:stall, test:compose, test:shape, test:ghost, test:preflight, test:upload, test:version, test:watchdog, test:runcli (packages/cli); typecheck + test (packages/timings); test:runner (repo root).
+- Run that suite with `npm run test:all` (repo root): it reads the list above and, on macOS, runs under `caffeinate -i` so an idle sleep can't break a run.
 
 ## Docs say only what's tested
 - README, --help and CHANGELOG claim only tested behaviour, and list known limits.
