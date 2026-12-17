@@ -6,9 +6,13 @@
 // and a 20 s limit the result came after 411 s, when Chromium was killed by hand. runCli must
 // give the result by ~125 s, with no Chromium left. A safety release at 240 s kills the frozen
 // Chromium, so a harness that waits makes this test fail rather than hang.
+// Before that, quick checks: every test that runs an audit goes through runCli (a scan of
+// test/*.test.mjs). RUNCLI_QUICK=1 runs only the quick checks.
 // Run with `npm run test:runcli` (builds first). Takes about two minutes.
 
 import { execFileSync } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startFixtureServer } from "./fixtures/server.mjs";
 import { KILL_AFTER_MS, runCli } from "./runcli.mjs";
@@ -28,6 +32,21 @@ const chromium = () => {
   }
 };
 const signal = (pids, sig) => pids.forEach((pid) => { try { process.kill(pid, sig); } catch {} });
+
+// Every test that runs an audit goes through runCli, so a hang ends at the limit. Not yet moved
+// (their own limits, 60–180 s): listed here, and the list fails once one of them has moved.
+const NOT_YET = ["browser", "compose", "ghost", "preflight", "stall", "upload", "watchdog"];
+const testDir = fileURLToPath(new URL(".", import.meta.url));
+const viaExecFile = readdirSync(testDir).filter((f) => f.endsWith(".test.mjs"))
+  .filter((f) => /\bexecFile\b/.test(readFileSync(join(testDir, f), "utf8").replace(/^\s*\/\/.*$/gm, "")))
+  .map((f) => f.replace(/\.test\.mjs$/, ""))
+  .filter((name) => name !== "runcli" && name !== "version"); // runcli: pgrep only; version: no browser
+const moved = viaExecFile.filter((n) => !NOT_YET.includes(n));
+check(moved.length === 0, `audits run through runCli (still on execFile: ${moved.join(", ") || "none"})`);
+const gone = NOT_YET.filter((n) => !viaExecFile.includes(n));
+check(gone.length === 0, `the not-yet-moved list is current (already moved: ${gone.join(", ") || "none"})`);
+
+if (process.env.RUNCLI_QUICK) process.exit(failed ? 1 : 0);
 
 const before = new Set(chromium());
 let frozen = [];

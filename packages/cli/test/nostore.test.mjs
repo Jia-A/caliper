@@ -4,15 +4,13 @@
 // give that label to a stream the page really aborted mid-body.
 // Run with `npm run test:nostore` (builds first).
 
-import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { startFixtureServer } from "./fixtures/server.mjs";
+import { runCli } from "./runcli.mjs";
 
-const run = promisify(execFile);
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const auth = fileURLToPath(new URL("./fixtures/empty-auth.json", import.meta.url));
 const LABEL = "ended ERR_ABORTED after full body — treated as finished";
@@ -38,14 +36,9 @@ try {
     const args = [cli, "audit", `${server.url}${c.path}`, ...c.args, "--runs", "2", "--auth", auth,
       "--settle-ms", "500", "--timeout", String(TIMEOUT_MS), "--report", report];
     const started = Date.now();
-    let stdout = "";
-    let error = null;
-    try {
-      ({ stdout } = await run(process.execPath, args, { timeout: 120_000 }));
-    } catch (err) {
-      stdout = err.stdout ?? "";
-      error = (err.stderr || err.message).trim();
-    }
+    const out = await runCli(args);
+    const { stdout } = out;
+    const error = out.code === 0 ? null : (out.killed ? `killed at the limit (hung) ${out.stderr}` : out.stderr || `exit ${out.code}`).trim();
     const took = Date.now() - started;
     let html = "";
     try {

@@ -20,10 +20,10 @@ function tree(pid) {
 }
 
 /** { code, signal, killed, stdout, stderr, took }; never throws for a failing CLI. */
-export function runCli(args, { timeout = KILL_AFTER_MS, env = {} } = {}) {
+export function runCli(args, { timeout = KILL_AFTER_MS, env = {}, cwd } = {}) {
   return new Promise((resolve) => {
     const started = Date.now();
-    const child = spawn(process.execPath, args, { detached: true, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, args, { cwd, detached: true, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8").on("data", (d) => (stdout += d));

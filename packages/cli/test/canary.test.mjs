@@ -2,12 +2,10 @@
 // local fixture with and without CSP, and fails if either verdict doesn't match.
 // Run with `npm run test:canary` (builds first).
 
-import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { startFixtureServer } from "./fixtures/server.mjs";
+import { runCli } from "./runcli.mjs";
 
-const run = promisify(execFile);
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const auth = fileURLToPath(new URL("./fixtures/empty-auth.json", import.meta.url));
 
@@ -31,13 +29,9 @@ try {
   for (const { path, expect } of CASES) {
     const args = [cli, "audit", `${server.url}${path}`, "--measure", "^generate$", "--output", "#out",
       "--canary-input", "#prompt", "--runs", "1", "--auth", auth, "--settle-ms", "500", "--timeout", "15000", "--no-report"];
-    let stdout;
-    try {
-      ({ stdout } = await run(process.execPath, args, { timeout: 120_000 }));
-    } catch (err) {
-      stdout = err.stdout ?? "";
-      console.error(`${path}: caliper exited with an error\n${err.stderr ?? err.message}`);
-    }
+    const out = await runCli(args);
+    const { stdout } = out;
+    if (out.code !== 0) console.error(`${path}: caliper ${out.killed ? "was killed at the limit (hung)" : "exited with an error"}\n${out.stderr}`);
     const got = canaryVerdict(stdout);
     const ok = got === expect;
     if (!ok) failed++;

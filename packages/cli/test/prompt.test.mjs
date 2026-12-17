@@ -4,18 +4,16 @@
 // built CLI must print the sizes, and the marker must be nowhere in what it prints or the HTML
 // report. Run with `npm run test:prompt` (builds first).
 
-import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { createTimings, MemoryStore } from "../../timings/src/node.ts";
 import { LEAKY_MESSAGES, LEAKY_PARTS, SECRET } from "../../timings/test/leak.ts";
+import { runCli } from "./runcli.mjs";
 
-const execFileAsync = promisify(execFile);
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const TOKEN = "prompt-test-token";
 
@@ -70,13 +68,7 @@ try {
   const report = join(mkdtempSync(join(tmpdir(), "caliper-prompt-")), "report.html");
   const args = [cli, "audit", `${origin}/`, "--measure", "^generate$", "--output", "#out", "--runs", "2", "--settle-ms", "500",
     "--timeout", "15000", "--server-timings", origin, "--server-runs", "2", "--report", report];
-  let out;
-  try {
-    out = await execFileAsync(process.execPath, args, { timeout: 120_000, env: { ...process.env, CALIPER_TOKEN: TOKEN } });
-    out.code = 0;
-  } catch (err) {
-    out = { code: err.code ?? 1, stdout: err.stdout ?? "", stderr: err.stderr ?? err.message };
-  }
+  const out = await runCli(args, { env: { CALIPER_TOKEN: TOKEN } });
   let html = "";
   try {
     html = readFileSync(report, "utf8");

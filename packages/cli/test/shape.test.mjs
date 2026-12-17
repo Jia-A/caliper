@@ -6,15 +6,13 @@
 // same line with its evidence, and the report's footnote names the provisional constant.
 // Run with `npm run test:shape` (builds first).
 
-import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { SHAPE_TOKENS, startFixtureServer } from "./fixtures/server.mjs";
+import { runCli } from "./runcli.mjs";
 
-const run = promisify(execFile);
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const auth = fileURLToPath(new URL("./fixtures/empty-auth.json", import.meta.url));
 
@@ -31,15 +29,7 @@ async function audit(kind, extra = []) {
   const report = join(dir, `report-${outputs.length + 1}.html`); // one per audit, never reused
   const args = [cli, "audit", `${server.url}/shape?kind=${kind}`, "--measure", "Generate", "--output", "#out", "--request", "POST /shape/reply",
     "--runs", "2", "--auth", auth, "--settle-ms", "500", "--timeout", "15000", "--report", report, ...extra];
-  let stdout = "";
-  let stderr = "";
-  let code = 0;
-  try {
-    ({ stdout, stderr } = await run(process.execPath, args, { timeout: 120_000 }));
-  } catch (err) {
-    ({ stdout = "", stderr = "" } = err);
-    code = err.code ?? 1;
-  }
+  const { stdout, stderr, code } = await runCli(args);
   outputs.push(`--- ${kind} ${extra.join(" ")}\n${stdout}${stderr}`);
   let html = "";
   try {

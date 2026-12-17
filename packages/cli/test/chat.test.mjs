@@ -4,15 +4,13 @@
 // byte and both the terminal and the HTML report list the pre-reply changes.
 // Run with `npm run test:chat` (builds first).
 
-import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { startFixtureServer } from "./fixtures/server.mjs";
+import { runCli } from "./runcli.mjs";
 
-const run = promisify(execFile);
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const auth = fileURLToPath(new URL("./fixtures/empty-auth.json", import.meta.url));
 const PROMPT = "hello";
@@ -47,12 +45,9 @@ let stdout = "";
 try {
   const args = [cli, "audit", `${server.url}/chat`, "--input", "#msg", "--prompt", PROMPT, "--output", "#messages",
     "--runs", "2", "--auth", auth, "--settle-ms", "500", "--timeout", "15000", "--report", report];
-  try {
-    ({ stdout } = await run(process.execPath, args, { timeout: 120_000 }));
-  } catch (err) {
-    stdout = err.stdout ?? "";
-    console.error(`caliper exited with an error\n${err.stderr ?? err.message}`);
-  }
+  const out = await runCli(args);
+  stdout = out.stdout;
+  if (out.code !== 0) console.error(`caliper ${out.killed ? "was killed at the limit (hung)" : "exited with an error"}\n${out.stderr}`);
 
   const blocks = runBlocks(stdout);
   check(blocks.length === 2, `2 runs reported (got ${blocks.length})`);

@@ -6,12 +6,10 @@
 // fixture writes its reply without any network request) is reported as not identified, with
 // no number. Run with `npm run test:sidecall` (builds first).
 
-import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { SIDECALL_MIN_DONE_MS, SIDECALL_WAIT_MS, startFixtureServer } from "./fixtures/server.mjs";
+import { runCli } from "./runcli.mjs";
 
-const run = promisify(execFile);
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const auth = fileURLToPath(new URL("./fixtures/empty-auth.json", import.meta.url));
 
@@ -32,12 +30,9 @@ let stdout = "";
 try {
   const args = [cli, "audit", `${server.url}/sidecall`, "--input", "#msg", "--prompt", "hello", "--measure", "^send$",
     "--output", "#chat", "--runs", "2", "--auth", auth, "--settle-ms", "500", "--timeout", "15000", "--no-report"];
-  try {
-    ({ stdout } = await run(process.execPath, args, { timeout: 120_000 }));
-  } catch (err) {
-    stdout = err.stdout ?? "";
-    console.error(`caliper exited with an error\n${err.stderr ?? err.message}`);
-  }
+  const first = await runCli(args);
+  stdout = first.stdout;
+  if (first.code !== 0) console.error(`caliper ${first.killed ? "was killed at the limit (hung)" : "exited with an error"}\n${first.stderr}`);
 
   const blocks = runBlocks(stdout);
   check(blocks.length === 2, `2 runs reported (got ${blocks.length})`);
@@ -53,14 +48,10 @@ try {
   }
 
   // No request correlates: never guess.
-  let local = "";
-  try {
-    ({ stdout: local } = await run(process.execPath, [cli, "audit", `${server.url}/no-csp`, "--measure", "^generate$", "--output", "#out",
-      "--runs", "2", "--auth", auth, "--settle-ms", "500", "--timeout", "15000", "--no-report"], { timeout: 120_000 }));
-  } catch (err) {
-    local = err.stdout ?? "";
-    console.error(`caliper exited with an error\n${err.stderr ?? err.message}`);
-  }
+  const second = await runCli([cli, "audit", `${server.url}/no-csp`, "--measure", "^generate$", "--output", "#out",
+    "--runs", "2", "--auth", auth, "--settle-ms", "500", "--timeout", "15000", "--no-report"]);
+  const local = second.stdout;
+  if (second.code !== 0) console.error(`caliper ${second.killed ? "was killed at the limit (hung)" : "exited with an error"}\n${second.stderr}`);
   const notIdentified = local.match(/^run \d.* — AI request not identified, timing inconclusive$/gm) ?? [];
   check(notIdentified.length === 2, `no request correlates: both runs say "AI request not identified" (got ${notIdentified.length})`);
   check(!/^run \d.*\s\d+ ms$/m.test(local) && !/^cold \d/m.test(local), "no request correlates: no timing reported");
